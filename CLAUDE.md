@@ -235,6 +235,10 @@ A false positive fails exactly like a miss.
   „ДДФЛ 10%“ is the other way round: `may_be_income_tax()` is asked of the sheet, after
   every column is read, and only where none of them is the tax and one alone may be. As a
   spelling in `CONCEPTS` it would stop every file that prints it beside a plain „ДДФЛ“.
+  `required_beside_unpaid_leave()` does the same for „Отработени дни (в т.ч. неплатен
+  отпуск)“ and the other required concepts. The nets vote, one row one vote, and two thirds
+  decide: a single row short by the same amount for another reason once made its column
+  the tax and accused every row that was right.
   *The stale cap in B4:* `stale_cap_finding()` runs on recognised columns alone, with no
   zero-unknown-columns gate, because a copied December file is exactly the one nobody has
   mapped yet; the price is that below the new cap its due is "at least" until the
@@ -249,7 +253,16 @@ A false positive fails exactly like a miss.
   (`income_by_days()`, the row is right or its due is exact), or the taxable base and the net
   were both worked out from the accruals (`paid_on_accruals()`, БРУТО is the wrong cell).
   Only a match proves; days that do not give БРУТО say nothing, because leave shown as
-  „в т.ч.“ looks the same. Two proofs that disagree are none. The sentence is built from
+  „в т.ч.“ looks the same. Two proofs that disagree are none. *What else on the sheet
+  explains the same figures blocks the finding*: a deduction for absence of either sign, pay
+  in a column nobody has named, and pay in one the mapping ignores - that key leaves a column
+  out of the comparison, not out of БРУТО. `closings()` is the one place that asks; a row
+  whose income passes the old cap only with such an amount goes to `stale_cap_unread` with
+  the column to ask about. The hand-built rows missed combinations of these through four
+  reviews, so `run_known_income()` in `audit_test.py` draws the true income first and writes
+  the columns from it; when a rule here changes, raise its `cases` to 3000 once (the two
+  commits before it accused a correct row in 301 and 452 of those sheets, and it fails on 2
+  today, both chance matches of unrelated amounts). The sentence is built from
   `due`, never beside it. It compares against income that carries contributions, never the
   gross - чл. 224 pay sits outside.
   *What a column holds is settled by the figures, not by its name.* The second and
