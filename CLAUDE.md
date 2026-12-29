@@ -218,7 +218,7 @@ A false positive fails exactly like a miss.
   half-covered (the taxable-base side of the same two ids is the deferred piece) -
   verified directly against `test/structural_test.py`'s own reference implementation,
   not only the manifest, because the two share ids with a check this file doesn't do.
-- **The 2027 rules added four places where `audit.py`/`preflight.py` must not guess.**
+- **The 2027 rules added five places where `audit.py`/`preflight.py` must not guess.**
   *Voucher tax in I1:* the final tax of чл. 38, ал. 16 ЗДДФЛ has no prescribed column
   position, so `sheet_voucher_layouts()` learns it (before the net subtotal, after it, or
   inside ДДФЛ) from the rows of the same sheet that already close; when no row proves a
@@ -228,16 +228,30 @@ A false positive fails exactly like a miss.
   either - the tax is due by the end of the NEXT month - so it carries no due figure where
   other rows withhold it, and goes to `voucher_tax_unwithheld` in the coverage where none
   does. The amount may be negative (a refund), so test it with `abs()`.
+  A header that fits the tax and something beside it alike („Данък ваучери за сметка на
+  работодателя“) is claimed by no concept: `may_be_voucher_tax()` marks it and
+  `voucher_tax_column()` asks the nets of the same rows.
   *The stale cap in B4:* `stale_cap_finding()` runs on recognised columns alone, with no
   zero-unknown-columns gate, because a copied December file is exactly the one nobody has
   mapped yet; the price is that below the new cap its due is "at least" until the
-  composition pass runs (at the new cap it is exact either way), and `stale_cap_check` in
-  the coverage says which of the two happened. `row_income()` checks the accruals against
-  БРУТО first: „Основна заплата“ is the contract salary in some files, and summed with the
-  leave pay beside it, it accused correct rows. More than БРУТО means no finding, less
-  means no due figure, and a „клас“ column that may hold years is not added and closes the
-  composition pass (`is_amount()`). It compares against income that carries contributions,
-  never the gross - чл. 224 pay sits outside.
+  composition pass runs, and `stale_cap_check` in the coverage says which of the two
+  happened. `row_income()` checks the accruals against БРУТО first: „Основна заплата“ is
+  the contract salary in some files, and summed with the leave pay beside it, it accused
+  correct rows. Accruals that are БРУТО to the cent are income; fewer than БРУТО with a
+  rest nothing explains means a finding with no due figure; more than БРУТО means only
+  БРУТО itself is trusted, less everything in it that may owe no contributions, and the row
+  is named in the coverage when that does not pass the old cap. The sentence is built from
+  `due`, never beside it. It compares against income that carries contributions, never the
+  gross - чл. 224 pay sits outside.
+  *What a column holds is settled by the figures, not by its name.* The second and
+  the third review of these rules each found headers the word lists of the fix before had
+  misread, in both directions, and 3000 seeds agreed both times because the generator
+  writes one name per column. So the mapping wins, then an unmistakable name, then БРУТО or the net
+  (`amounts_by_gross()`, `voucher_tax_column()`), and what none of them settles is left out
+  and named in the coverage. Before adding a word to a pattern in `preflight.py` or
+  `audit.py`, add the header to the lists in `preflight_test.py` and to `OTHER_NAMES` in
+  `audit_test.py`, which reruns generated payrolls under other names and requires the same
+  findings.
   *No cap, no composition:* a period without a maximum insurable income in `stavki.md`
   (2025 in leva, any year not yet added) skips the pass with its reason in the coverage.
   *Child relief headers:* `EXACT_ONLY` in `preflight.py` holds the two чл. 22в/22г concepts

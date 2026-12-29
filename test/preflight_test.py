@@ -110,25 +110,54 @@ def main():
                        "Данък върху ваучери над 102.26",
                        "Данък върху превишението на ваучерите",
                        "Данък ваучери за сметка на лицето",
-                       "Окончателен данък ваучери, удържан от работодателя"):
+                       "Окончателен данък ваучери, удържан от работодателя",
+                       "Данък върху ваучери от работодател",
+                       "Окончателен данък по чл. 38, ал. 16", "Данък (7%) ваучери за храна",
+                       # Named after what it is charged on, and still the tax: read as the
+                       # excess, every correct row got a wrong net (round 3 of the review).
+                       "Ваучери над 102.26 - данък 7%", "Ваучери над 102.26 EUR - данък",
+                       "Ваучери: данък", "Ваучери - данък (7%)"):
             check(P.classify(header) == "данък ваучери",
                   f"„{header}“ is the voucher tax, not a second income-tax column")
         # A column that says it includes the voucher tax, or that it leaves it out, is
         # the income tax itself: read as the voucher tax it left the sheet with none.
         for header in ("ДДФЛ", "Данък", "Данък общ доход",
                        "ДДФЛ общо (вкл. данък ваучери)", "Данък ЗДДФЛ с данък ваучери",
-                       "ДДФЛ + ваучери", "Данък без ваучери"):
+                       "ДДФЛ + ваучери", "Данък без ваучери", "ДДФЛ (без ваучери)",
+                       "Данък с ваучери"):
             check(P.classify(header) == "данък", f"„{header}“ is the income tax")
-        # Its base, the excess it is charged on, the company's own expense tax, a net
-        # after it: columns that name the tax and are not it. Nor may a looser pass claim
-        # them as something else.
+        # Its base, a net after it: columns that name the tax and are not it. Nor may a
+        # looser pass claim them as something else.
         for header in ("Основа за данък ваучери", "Основа за окончателен данък",
-                       "Осн. за данък ваучери", "Ваучери над 102.26 (за данък)",
-                       "Превишение на ваучерите (за данък)",
-                       "Данък върху разходите (ваучери)", "Данък ваучери по ЗКПО",
-                       "Данък ваучери за сметка на работодателя",
+                       "Осн. за данък ваучери", "База за окончателен данък (ваучери)",
+                       "Данъчна основа ваучери", "Данък ваучери по ЗКПО",
                        "Нето след данък ваучери"):
-            check(P.classify(header) is None, f"„{header}“ is not a tax withheld from pay")
+            check(P.classify(header) is None and not P.may_be_voucher_tax(header),
+                  f"„{header}“ is not a tax withheld from pay")
+        # The words fit the person's tax and the excess, or the company's own tax, alike.
+        # No concept is claimed; audit.py asks the net of the same rows which one it is.
+        for header in ("Данък ваучери за сметка на работодателя",
+                       "Данък върху ваучери за сметка на работодателя",
+                       "Данък ваучери (работодател)", "Данък ваучери - работодател",
+                       "Окончателен данък - социални разходи (ваучери)",
+                       "Данък върху разходите (ваучери)", "Удръжка за данък ваучери",
+                       "Ваучери над 102.26 (за данък)", "Ваучери над 102.26 (данък 7%)",
+                       "Превишение на ваучерите (за данък)", "Ваучери, облагаеми с данък"):
+            check(P.classify(header) is None and P.may_be_voucher_tax(header),
+                  f"„{header}“ may be the voucher tax, and is left to the figures")
+        # The base of the income tax, said to be with or without the vouchers. Refused, the
+        # sheet was missing a required column and a correct file was blocked.
+        for header in ("Основа за данък (без ваучери)", "Данъчна основа (без ваучери)",
+                       "Данъчна основа за ДДФЛ (без ваучери)", "База за данък (без ваучери)",
+                       "Облагаема основа за данък, вкл. ваучери", "Данъчна основа + ваучери",
+                       "Основа за данък без окончателния данък"):
+            check(P.classify(header) == "данъчна основа",
+                  f"„{header}“ is the income tax's own base")
+        check(P.classify("Основа за осигуровки (без ваучери)") != "данъчна основа",
+              "a base for contributions is not a taxable base")
+        for header, concept in (("НЕТО за изплащане (след данък ваучери)", "нето"),
+                                ("НЕТО преди удръжки и данък ваучери", "нето преди удръжки")):
+            check(P.classify(header) == concept, f"„{header}“ is {concept}")
         check(P.classify("Ваучери за храна") is None,
               "the vouchers themselves are not a tax on them")
         for header in ("Данъчно облекчение за деца", "Облекчение за деца"):
@@ -153,6 +182,11 @@ def main():
                      ("Данък ваучери", "Данък върху разходите (ваучери)"),
                      ("Окончателен данък 7%", "Основа за окончателен данък"),
                      ("Данък ваучери", "Ваучери над 102.26 (за данък)"),
+                     ("Данък ваучери", "Данък ваучери за сметка на работодателя"),
+                     ("Лични вноски за неплатен отпуск", "ЗО за неплатен отпуск"),
+                     ("Осигурителен доход неплатен отпуск",
+                      "Удръжка от заплата за неплатен отпуск"),
+                     ("Бруто неплатен отпуск", "Вноски работодател общо (неплатен отпуск)"),
                      ("Обезщетение неизползван отпуск - дни",
                       "Обезщетение неизползван отпуск - сума")):
             wb = G.clean()
@@ -170,16 +204,43 @@ def main():
         # everyday name of the first contains the name of the second.
         check(P.classify("Обезщетение за неизползван платен отпуск")
               == "обезщетение чл. 224", "чл. 224 is recognised by its everyday name")
-        for header in ("Неплатен отпуск", "Неплатен отпуск (дни)", "Дни неплатен отпуск"):
-            check(P.classify(header) is None, f"„{header}“ is not paid leave")
-        # Named only to say it is left out: the column is still what it says it is.
+        # „неплатен отпуск“ beside another quantity makes its column a different one. Claimed
+        # as the plain one they blocked a correct sheet, which names both.
+        for header in ("Неплатен отпуск", "Неплатен отпуск (дни)", "Дни неплатен отпуск",
+                       "Календарни дни без неплатен отпуск",
+                       "Вноски работодател (без неплатен отпуск)",
+                       "Дни неплатен отпуск (без осигуровки)",
+                       "Лични вноски за неплатен отпуск", "Осигурителен доход неплатен отпуск",
+                       "Удръжка от заплата за неплатен отпуск", "Бруто неплатен отпуск",
+                       "Намаление основна заплата (неплатен отпуск)",
+                       "Лични вноски (болничен и неплатен отпуск)"):
+            check(P.classify(header) is None, f"„{header}“ is about unpaid leave")
+        # Named only to say it is left out, or counted in: the column is still what it says.
         for header, concept in (("Отработени дни (без неплатен отпуск)", "отработени дни"),
-                                ("Бруто без неплатен отпуск", "бруто")):
+                                ("Отработени дни (вкл. неплатен отпуск)", "отработени дни"),
+                                ("Отработени дни + неплатен отпуск", "отработени дни"),
+                                ("Отработени дни с изключение на неплатен отпуск",
+                                 "отработени дни"),
+                                ("Бруто без неплатен отпуск", "бруто"),
+                                ("Основна заплата, намалена с неплатен отпуск", "основна"),
+                                ("Осигурителен доход (без платен и неплатен отпуск)",
+                                 "осиг. доход"),
+                                ("Платен отпуск (без неплатен)", "платен отпуск"),
+                                ("Дни отпуск (платен и неплатен)", "дни отпуск")):
             check(P.classify(header) == concept, f"„{header}“ is {concept}")
-        check(P.classify("Обезщетение чл. 224 за неизползвани дни отпуск")
-              == "обезщетение чл. 224", "чл. 224 for „дни отпуск“ is still an amount")
+        # „дни“ after a number or after „неизползвани“ says what the amount is paid for.
+        for header in ("Обезщетение чл. 224 за неизползвани дни отпуск",
+                       "Обезщетение по чл. 224 за неизползвани дни",
+                       "Обезщетение чл. 224 КТ (неползвани дни)",
+                       "Обезщетение по чл. 224 за неизползван отпуск, 5 дни",
+                       "Обезщетение чл. 224 (20 дни)", "Обезщетение чл. 224 за 12 дни"):
+            check(P.classify(header) == "обезщетение чл. 224",
+                  f"„{header}“ is an amount")
         for header in ("Обезщетение по чл. 224 (дни)", "Дни обезщетение неползван отпуск",
-                       "Обезщетение чл. 224 - дни", "Обезщетение чл. 224, брой дни"):
+                       "Обезщетение чл. 224 - дни", "Обезщетение чл. 224, брой дни",
+                       "Обезщетение чл. 224 - дни отпуск", "Обезщетение по чл. 224 дни",
+                       "Неизползвани дни (обезщетение чл. 224)",
+                       "Бр. дни обезщетение чл. 224"):
             check(P.classify(header) is None,
                   f"„{header}“ is a day count, not the compensation")
         check(P.classify("Извънр. часове (раб. дни)") != "отработени дни",

@@ -331,46 +331,81 @@ class Mapping:
 
 # A tax word followed by one of these and then by the voucher or final tax: a column
 # that says what it does (or does not) include is the income tax itself, not the final
-# one. „ДДФЛ общо (вкл. данък ваучери)“, „Данък без ваучери“.
-_INCOME_TAX_WITH = re.compile(
-    r"\b(?:данък|ддфл)\b.*(?:\bвкл|\bс\b|\bсъс\b|\bи\b|\bплюс\b|\+|\bбез\b)"
-    r".*(?:ваучер|окончателен)")
+# one. „ДДФЛ общо (вкл. данък ваучери)“, „Данък без ваучери“. The same for a base.
+_WITH_OR_WITHOUT = r"(?:\bвкл|\bс\b|\bсъс\b|\bи\b|\bплюс\b|\+|\bбез\b|\bслед\b|\bпреди\b)"
+_BASE_WITH = re.compile(rf"{_WITH_OR_WITHOUT}.*(?:ваучер|\bокончател)")
+_INCOME_TAX_WITH = re.compile(rf"\b(?:данък|ддфл)\b.*{_BASE_WITH.pattern}")
 
-
-# What makes a header that names the final tax a column about it, not the tax itself.
-# The excess only where it is what the header starts from: „Ваучери над 102.26 (за данък)“
-# is the excess, „Данък върху ваучери над 102.26“ is the tax. The same with the employer,
-# who withholds the person's tax and pays its own.
-_ABOUT_THE_TAX = re.compile(
-    r"основа|\bосн\b|\bбаза\b|облагаем|разход|зкпо|\bнето\b|\bбруто\b"
-    r"|за сметка на (?:работодател|дружеств|фирм)"
+# The header ends in the tax, set apart from what it is charged on: „Ваучери над 102.26 -
+# данък 7%“ is the tax, „Ваучери над 102.26 (за данък)“ may be the excess.
+_ENDS_IN_THE_TAX = re.compile(r"[-–—:] ?(?:окончателен )?(?:данък|ддфл)(?: \d[\d.,]* ?%)?$")
+# What leaves open whether the column is the tax the person pays: the company's own
+# expense tax, the vouchers' cost, the excess the tax is charged on. „за сметка на
+# работодателя“ is said of the vouchers as often as of the tax; „удържан от работодателя“
+# only of the person's.
+_MAYBE_NOT_THE_TAX = re.compile(
+    r"разход|(?<!\bот )\b(?:работодател|дружеств|фирм)|облагаем|подлежащ"
+    r"|\bза (?:окончателен )?(?:данък|ддфл)\b"
     r"|^(?:(?!\b(?:данък|ддфл)\b).)*(?:превишени|над \d)")
-NOT_A_TAX = object()
-# „неплатен отпуск“ contains its opposite.
-_PAID_LEAVE = {"платен отпуск", "дни отпуск"}
-_LEAVE_COMPENSATION = re.compile(r"обезщетение.*(?:неизползван|неползван|224)")
-# The unit of a column, at either end of its header - not „за неизползвани дни отпуск“.
-_COUNTS_DAYS = re.compile(r"^(?:бр\S* )?дни\b|\bброй\b|\bдни\W*$")
+NOT_A_TAX, MAYBE_THE_TAX = object(), object()
 
 
 def final_tax_concept(h):
-    """„данък ваучери“ or „данък“ for a normalised header that speaks of both a tax and
-    the vouchers (or of a final tax), None when it speaks of something else.
+    """What a normalised header says when it speaks of both a tax and the vouchers, or of
+    a final tax: „данък ваучери“, „данък“ (the income tax, said to include or leave out
+    the other one), „данъчна основа“ likewise, or None when it speaks of something else.
 
     Decided from the words, not from a spelling list: „Данък (ваучери)“, „Ваучери -
     данък 7%“ and „Окончателен данък 7%“ are one column under three names, and the
     substring pass finds „данък“ inside each of them before anything else can match.
 
-    NOT_A_TAX for a column that mentions such a tax and is not one the person pays: its
-    base, the excess it is charged on, the company's own expense tax, a net after it.
+    NOT_A_TAX for its base and for a net after it. MAYBE_THE_TAX where the words fit the
+    tax and something beside it alike: no concept is claimed, and scripts/audit.py asks
+    the row's own net which one it is.
     """
-    if not re.search(r"\b(?:данък|ддфл)\b", h):
+    if not re.search(r"ваучер|\bокончател\w* (?:данък|ддфл)", h):
         return None
-    if not re.search(r"ваучер|\bокончателен (?:данък|ддфл)\b", h):
+    taxed = re.search(r"\b(?:данък|ддфл)\b", h)
+    if re.search(r"основа|\bосн\b|\bбаза\b", h):
+        if not (taxed or re.search(r"данъчн|данъка", h)):
+            return None
+        return "данъчна основа" if _BASE_WITH.search(h) else NOT_A_TAX
+    if not taxed:
         return None
-    if _ABOUT_THE_TAX.search(h):
+    if re.search(r"\bнето\b|\bбруто\b", h):
+        named = [c for c in ("нето", "нето преди удръжки")
+                 if any(" " in s and h.startswith(s) for s in CONCEPTS[c][1])]
+        return named[0] if named else NOT_A_TAX
+    if "зкпо" in h:
         return NOT_A_TAX
-    return "данък" if _INCOME_TAX_WITH.search(h) else "данък ваучери"
+    if _INCOME_TAX_WITH.search(h):
+        return "данък"
+    if _MAYBE_NOT_THE_TAX.search(h) and not _ENDS_IN_THE_TAX.search(h):
+        return MAYBE_THE_TAX
+    return "данък ваучери"
+
+
+def may_be_voucher_tax(header):
+    """Whether an unrecognised header may still be the tax on the vouchers."""
+    return final_tax_concept(norm(header)) is MAYBE_THE_TAX
+
+
+# „неплатен отпуск“ contains its opposite, and beside another quantity it makes that
+# quantity's own column into a different one: „Лични вноски за неплатен отпуск“. Only where
+# the header says the leave is left out, or merely counted in, is the column what the rest
+# of it says - and then it is read without the phrase.
+_UNPAID = re.compile(r"неплатен\w*(?: отпуск\w*)?")
+_UNPAID_ASIDE = re.compile(
+    r"(?:\bбез\b|\bизвън\b|изключ|\bслед\b|\bминус\b|приспадн|намален[оаи]?\b|\bвкл|\+)"
+    r".*неплатен|неплатен.*(?:изключен|приспаднат|включен)"
+    r"|^(?:дни )?отпуск\b.*\bплатен и неплатен")
+_PAID_LEAVE = {"платен отпуск", "дни отпуск"}
+_LEAVE_COMPENSATION = re.compile(r"обезщетение.*(?:неизползван|неползван|224)")
+# The unit of a column: at the start of its header, or alone at the end of it. „за
+# неизползвани дни“ and „за 5 дни“ say what the amount is paid for.
+_COUNTS_DAYS = re.compile(
+    r"^(?:бр\S* |неизползвани |неползвани )*дни\b|\bброй\b|[-–—,(] ?(?:бр\S* )?дни\b"
+    r"|(?<!неизползвани)(?<!неползвани)(?:(?<=224)|(?<!\d)) дни\W*$")
 
 
 def classify(header, mapping=None):
@@ -394,14 +429,18 @@ def classify(header, mapping=None):
         if h in spellings:
             return concept
     tax = final_tax_concept(h)
-    if tax is NOT_A_TAX:                 # nothing looser may claim it either
+    if tax is NOT_A_TAX or tax is MAYBE_THE_TAX:      # nothing looser may claim it either
         return None
     if tax:
         return tax
+    if "неплатен" in h:
+        if not _UNPAID_ASIDE.search(h):
+            return None
+        h = _UNPAID.sub(" ", h)
     compensation = _LEAVE_COMPENSATION.search(h)
     if compensation and _COUNTS_DAYS.search(h):
         return None                      # the days beside the amount, which has the concept
-    barred = EXACT_ONLY | (_PAID_LEAVE if compensation or "неплатен" in h else set())
+    barred = EXACT_ONLY | (_PAID_LEAVE if compensation else set())
     guessable = [(c, spellings) for c, (_, spellings) in CONCEPTS.items()
                  if c not in barred]
     for concept, spellings in guessable:
