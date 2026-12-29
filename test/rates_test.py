@@ -377,8 +377,11 @@ def main():
         ("no row for the month", [("01.01.2030", "31.12.2030", 1)],
          SR.earlier_periods, []),
         ("two rows starting on different days cover the month",
-         [("01.01.2030", "31.12.2030", 1), ("01.01.2031", "31.12.2031", 2),
-          ("15.12.2030", "31.12.2031", 2)], SR.earlier_periods, []),
+         # The first row ends before both starts, so a lookup that picks either one of
+         # them returns something - not only when set order happens to pick the later.
+         [("01.01.2029", "31.12.2029", 4), ("01.01.2030", "31.12.2030", 1),
+          ("01.01.2031", "31.12.2031", 2), ("15.12.2030", "31.12.2031", 2)],
+         SR.earlier_periods, []),
         ("a row that overlaps this one is not an earlier period",
          [("01.06.2030", "30.06.2031", 2), ("01.01.2029", "31.12.2030", 1),
           ("01.02.2031", "31.12.2031", 4)], SR.earlier_periods, []),

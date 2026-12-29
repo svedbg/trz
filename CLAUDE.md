@@ -224,11 +224,20 @@ A false positive fails exactly like a miss.
   inside ДДФЛ) from the rows of the same sheet that already close; when no row proves a
   layout the finding carries both figures and `due=None`. Do not hardcode the layout the
   fixture happens to use - that raised I1 on every correct sheet of the other two.
+  A net short of exactly nothing for a voucher tax the row states is not a wrong net
+  either - the tax is due by the end of the NEXT month - so it carries no due figure where
+  other rows withhold it, and goes to `voucher_tax_unwithheld` in the coverage where none
+  does. The amount may be negative (a refund), so test it with `abs()`.
   *The stale cap in B4:* `stale_cap_finding()` runs on recognised columns alone, with no
   zero-unknown-columns gate, because a copied December file is exactly the one nobody has
-  mapped yet; the price is that its due is "at least" until the composition pass runs, and
-  `stale_cap_check` in the coverage says which of the two happened. It compares against
-  income that carries contributions, never the gross - чл. 224 pay sits outside.
+  mapped yet; the price is that below the new cap its due is "at least" until the
+  composition pass runs (at the new cap it is exact either way), and `stale_cap_check` in
+  the coverage says which of the two happened. `row_income()` checks the accruals against
+  БРУТО first: „Основна заплата“ is the contract salary in some files, and summed with the
+  leave pay beside it, it accused correct rows. More than БРУТО means no finding, less
+  means no due figure, and a „клас“ column that may hold years is not added and closes the
+  composition pass (`is_amount()`). It compares against income that carries contributions,
+  never the gross - чл. 224 pay sits outside.
   *No cap, no composition:* a period without a maximum insurable income in `stavki.md`
   (2025 in leva, any year not yet added) skips the pass with its reason in the coverage.
   *Child relief headers:* `EXACT_ONLY` in `preflight.py` holds the two чл. 22в/22г concepts

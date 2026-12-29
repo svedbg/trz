@@ -337,21 +337,39 @@ _INCOME_TAX_WITH = re.compile(
     r".*(?:ваучер|окончателен)")
 
 
+# What makes a header that names the final tax a column about it, not the tax itself.
+# The excess only where it is what the header starts from: „Ваучери над 102.26 (за данък)“
+# is the excess, „Данък върху ваучери над 102.26“ is the tax. The same with the employer,
+# who withholds the person's tax and pays its own.
+_ABOUT_THE_TAX = re.compile(
+    r"основа|\bосн\b|\bбаза\b|облагаем|разход|зкпо|\bнето\b|\bбруто\b"
+    r"|за сметка на (?:работодател|дружеств|фирм)"
+    r"|^(?:(?!\b(?:данък|ддфл)\b).)*(?:превишени|над \d)")
+NOT_A_TAX = object()
+# „неплатен отпуск“ contains its opposite.
+_PAID_LEAVE = {"платен отпуск", "дни отпуск"}
+_LEAVE_COMPENSATION = re.compile(r"обезщетение.*(?:неизползван|неползван|224)")
+# The unit of a column, at either end of its header - not „за неизползвани дни отпуск“.
+_COUNTS_DAYS = re.compile(r"^(?:бр\S* )?дни\b|\bброй\b|\bдни\W*$")
+
+
 def final_tax_concept(h):
     """„данък ваучери“ or „данък“ for a normalised header that speaks of both a tax and
     the vouchers (or of a final tax), None when it speaks of something else.
 
     Decided from the words, not from a spelling list: „Данък (ваучери)“, „Ваучери -
     данък 7%“ and „Окончателен данък 7%“ are one column under three names, and the
-    substring pass finds „данък“ inside each of them before anything else can match. A
-    taxable base is neither tax, whatever it mentions.
+    substring pass finds „данък“ inside each of them before anything else can match.
+
+    NOT_A_TAX for a column that mentions such a tax and is not one the person pays: its
+    base, the excess it is charged on, the company's own expense tax, a net after it.
     """
     if not re.search(r"\b(?:данък|ддфл)\b", h):
         return None
     if not re.search(r"ваучер|\bокончателен (?:данък|ддфл)\b", h):
         return None
-    if re.search(r"основа|облагаем", h):
-        return None
+    if _ABOUT_THE_TAX.search(h):
+        return NOT_A_TAX
     return "данък" if _INCOME_TAX_WITH.search(h) else "данък ваучери"
 
 
@@ -376,12 +394,16 @@ def classify(header, mapping=None):
         if h in spellings:
             return concept
     tax = final_tax_concept(h)
+    if tax is NOT_A_TAX:                 # nothing looser may claim it either
+        return None
     if tax:
         return tax
-    if "неплатен" in h:                  # „платен отпуск“ is a substring of its opposite
-        return None
+    compensation = _LEAVE_COMPENSATION.search(h)
+    if compensation and _COUNTS_DAYS.search(h):
+        return None                      # the days beside the amount, which has the concept
+    barred = EXACT_ONLY | (_PAID_LEAVE if compensation or "неплатен" in h else set())
     guessable = [(c, spellings) for c, (_, spellings) in CONCEPTS.items()
-                 if c not in EXACT_ONLY]
+                 if c not in barred]
     for concept, spellings in guessable:
         for s in spellings:
             if len(s) >= 5 and s in h:
@@ -799,7 +821,8 @@ def report(data):
                          f"предходния месец, носи чужди прагове (K8)")
             if YEAR_BOUNDARY in ssig:
                 L.append(f"  - първи месец на режима от {ssig[YEAR_BOUNDARY]} — лист, "
-                         f"копиран от декември, носи миналогодишните МРЗ, таван и МОД (K8)")
+                         f"копиран от декември, може да носи миналогодишен праг. Сравни МРЗ, "
+                         f"тавана и МОД с реда за периода в stavki/mrz-mod.md (K8)")
 
         total = s["formula_cells"] + s["value_cells"]
         if NO_FORMULAS in ssig:

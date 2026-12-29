@@ -106,7 +106,11 @@ def main():
                        "Данък (ваучери)", "Данък - ваучери", "Данък в/у ваучери",
                        "Ваучери - данък", "Данък 7% ваучери", "Данък ваучер",
                        "Окончателен данък", "Окончателен данък 7%",
-                       "Окончателен данък (ваучери)", "В т.ч. данък ваучери"):
+                       "Окончателен данък (ваучери)", "В т.ч. данък ваучери",
+                       "Данък върху ваучери над 102.26",
+                       "Данък върху превишението на ваучерите",
+                       "Данък ваучери за сметка на лицето",
+                       "Окончателен данък ваучери, удържан от работодателя"):
             check(P.classify(header) == "данък ваучери",
                   f"„{header}“ is the voucher tax, not a second income-tax column")
         # A column that says it includes the voucher tax, or that it leaves it out, is
@@ -115,8 +119,16 @@ def main():
                        "ДДФЛ общо (вкл. данък ваучери)", "Данък ЗДДФЛ с данък ваучери",
                        "ДДФЛ + ваучери", "Данък без ваучери"):
             check(P.classify(header) == "данък", f"„{header}“ is the income tax")
-        check(P.classify("Основа за данък ваучери") != "данък ваучери",
-              "the base of a tax is not the tax")
+        # Its base, the excess it is charged on, the company's own expense tax, a net
+        # after it: columns that name the tax and are not it. Nor may a looser pass claim
+        # them as something else.
+        for header in ("Основа за данък ваучери", "Основа за окончателен данък",
+                       "Осн. за данък ваучери", "Ваучери над 102.26 (за данък)",
+                       "Превишение на ваучерите (за данък)",
+                       "Данък върху разходите (ваучери)", "Данък ваучери по ЗКПО",
+                       "Данък ваучери за сметка на работодателя",
+                       "Нето след данък ваучери"):
+            check(P.classify(header) is None, f"„{header}“ is not a tax withheld from pay")
         check(P.classify("Ваучери за храна") is None,
               "the vouchers themselves are not a tax on them")
         for header in ("Данъчно облекчение за деца", "Облекчение за деца"):
@@ -137,7 +149,12 @@ def main():
                   f"„{header}“ is not the relief itself")
         for pair in (("Облекчение за деца", "Облекчение за деца с увреждания"),
                      ("Брой деца за облекчение", "Облекчение за деца"),
-                     ("Данък ваучери", "Ваучери за храна")):
+                     ("Данък ваучери", "Ваучери за храна"),
+                     ("Данък ваучери", "Данък върху разходите (ваучери)"),
+                     ("Окончателен данък 7%", "Основа за окончателен данък"),
+                     ("Данък ваучери", "Ваучери над 102.26 (за данък)"),
+                     ("Обезщетение неизползван отпуск - дни",
+                      "Обезщетение неизползван отпуск - сума")):
             wb = G.clean()
             ws = wb.active
             end = ws.max_column
@@ -153,8 +170,18 @@ def main():
         # everyday name of the first contains the name of the second.
         check(P.classify("Обезщетение за неизползван платен отпуск")
               == "обезщетение чл. 224", "чл. 224 is recognised by its everyday name")
-        check(P.classify("Неплатен отпуск") != "платен отпуск",
-              "unpaid leave is not paid leave")
+        for header in ("Неплатен отпуск", "Неплатен отпуск (дни)", "Дни неплатен отпуск"):
+            check(P.classify(header) is None, f"„{header}“ is not paid leave")
+        # Named only to say it is left out: the column is still what it says it is.
+        for header, concept in (("Отработени дни (без неплатен отпуск)", "отработени дни"),
+                                ("Бруто без неплатен отпуск", "бруто")):
+            check(P.classify(header) == concept, f"„{header}“ is {concept}")
+        check(P.classify("Обезщетение чл. 224 за неизползвани дни отпуск")
+              == "обезщетение чл. 224", "чл. 224 for „дни отпуск“ is still an amount")
+        for header in ("Обезщетение по чл. 224 (дни)", "Дни обезщетение неползван отпуск",
+                       "Обезщетение чл. 224 - дни", "Обезщетение чл. 224, брой дни"):
+            check(P.classify(header) is None,
+                  f"„{header}“ is a day count, not the compensation")
         check(P.classify("Извънр. часове (раб. дни)") != "отработени дни",
               "an overtime-hours column is not mistaken for days worked")
         check(P.classify("Отработени часове") != "отработени дни",

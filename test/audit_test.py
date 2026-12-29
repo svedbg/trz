@@ -113,7 +113,8 @@ def run_wide(seeds, year=2026):
                 total = (c["composition_rows_evaluated"]
                         + c["composition_rows_skipped_no_work"]
                         + c["composition_rows_skipped_at_cap"]
-                        + c["composition_rows_skipped_no_value"])
+                        + c["composition_rows_skipped_no_value"]
+                        + len(c["stale_cap_unsettled"]))
                 if total != c["rows_total"]:
                     mismatches.append(f"seed {seed} {c['sheet']}: coverage accounts "
                                       f"for {total} of {c['rows_total']} rows")
@@ -731,11 +732,71 @@ def run_2027(tmpdir):
     expect("чл. 224 under its everyday name",
            [plain, row("Лице 2", old + 500, old, comp_224=500.00)], {},
            rename={"Обезщетение чл. 224": "Обезщетение за неизползван платен отпуск"})
-    # A length of service or a rate is not an amount, whatever concept it was read as.
-    for header in ("Стаж", "Прослужено време %"):
+    # A length of service or a rate is not an amount, whatever concept it was read as -
+    # nor is a header that may be either, until it says which.
+    for header in ("Стаж", "Прослужено време %", "Прослужено време", "Клас (години)",
+                   "Прослужено време (г.)", "Клас прослужено време - бр. години"):
         years = dict(row("Лице 2", old, old), **{"Клас сума": 12})
-        expect(f"„{header}“ is not income", [plain, years], {}, composition=False,
-               drop=small, rename={"Клас сума": header})
+        cov = expect(f"„{header}“ is not income", [plain, years], {}, composition=False,
+                     drop=small, rename={"Клас сума": header})
+        # The full sheet is no way around it: the composition pass would add them too.
+        if "Прослужено" in header or header == "Стаж":
+            cov = expect(f"„{header}“ on a full sheet", [plain, years], {},
+                         composition=False, rename={"Клас сума": header})
+            if "е сума или стаж" not in A.coverage_report([cov]):
+                fail(f"2027: the coverage does not say „{header}“ is unclear")
+        # Added, the years would also push the accruals past БРУТО and hide themselves.
+        if cov["stale_cap_unsettled"]:
+            fail(f"2027: „{header}“ was added to the accruals")
+    # The same column where it is money: it takes the row past the old cap.
+    for header in ("Клас сума", "Клас прослужено време", "Прослужено време - сума",
+                   "Доплащане за прослужено време"):
+        paid = dict(row("Лице 2", old + 50, old, base=old), **{"Клас сума": 50.00})
+        expect(f"„{header}“ is income", [plain, paid], {B4: (old, None)},
+               composition=False, drop=small, rename={"Клас сума": header})
+    # Declared by the company, the same header is what the company says it is.
+    declared = PF.Mapping({"columns": {"клас": "Прослужено време"}})
+    paid = dict(row("Лице 2", old + 50, old, base=old), **{"Клас сума": 50.00})
+    book = _y2027_book(os.path.join(tmpdir, "declared.xlsx"), [plain, paid],
+                       rename={"Клас сума": "Прослужено време"})
+    found, cov = A.check(book, mapping=declared, kid="62", group="3", tzpb=0.4)
+    if [(f["id"], f["due"]) for f in found] != [(B4, round(old + 50, 2))] or \
+            not cov[0]["composition_ran"]:
+        fail(f"2027: a declared „Прослужено време“ is not read as pay - {found}")
+    # „Основна“ is the contract salary beside the prorated pay. The accruals then add up to
+    # more than БРУТО, and the row is right: insured on all of it, which is the old cap.
+    # БРУТО that forgot the leave pay gives the same figures, so the row is named in the
+    # coverage and not accused.
+    for kw in ({}, {"composition": False, "drop": small},
+               {"composition": False, "add": ("Начислено за отработеното",)}):
+        name = "small" if "drop" in kw else "unmapped" if "add" in kw else "full"
+        for base, leave in ((old, 460.00), (2 * old, 0)):
+            contract = dict(row("Лице 2", old, old, base=base), **{"Платен отпуск": leave})
+            cov = expect(f"a contract salary of {base:.2f} on a {name} sheet",
+                         [plain, contract], {}, **kw)
+            if cov["stale_cap_unsettled"] != [3] or \
+                    "неустановено за редове 3" not in A.coverage_report([cov]):
+                fail(f"2027: the coverage does not name the unsettled row on a {name} "
+                     f"sheet - {cov['stale_cap_unsettled']}")
+    # чл. 224 pay inside БРУТО, as it usually is: accounted for, so the due is exact.
+    expect("чл. 224 pay inside БРУТО", [plain, row("Лице 2", new + 1100, old, comp_224=500.00)],
+           {B4: (old, new)})
+    # чл. 224 pay that БРУТО leaves out, by mistake or by layout: the accruals are БРУТО to
+    # the cent, so they are accruals, and the old cap is still the old cap.
+    for kw in ({}, {"composition": False, "add": ("Кол. 14 (стара)",)}):
+        apart = dict(row("Лице 2", new + 600, old), **{"Обезщетение чл. 224": 500.00})
+        expect("чл. 224 pay outside БРУТО, " + ("unmapped" if kw else "full") + " sheet",
+               [plain, apart], {B4: (old, new)}, **kw)
+    # Money in БРУТО that no recognised column explains: the finding, no due figure.
+    expect("accruals short of БРУТО", [plain, row("Лице 2", new + 600, old, base=new + 300)],
+           {B4: (old, None)}, texts=("не дават БРУТО",))
+    # Only a bonus takes it past the old cap, and a bonus can belong to earlier months.
+    bonus = lambda pay: dict(row("Лице 2", pay + 300, old, base=pay),  # noqa: E731
+                             **{"Бонус": 300.00})
+    expect("the old cap, exceeded only with the bonus in", [plain, bonus(old - 100)],
+           {B4: (old, None)}, texts=("само бонусът (300.00)", "чл. 6, ал. 2 КСО"))
+    expect("the old cap, exceeded without the bonus too", [plain, bonus(new + 100)],
+           {B4: (old, new)})
     # Nothing to compare the cap with: said, not passed over.
     cov = expect("no accruals column", [plain], {}, composition=False,
                  drop=("Основна за отработеното",))
@@ -816,12 +877,52 @@ def run_2027(tmpdir):
     twice["НЕТО за изплащане"] = round(net - tax, 2)
     expect("voucher tax withheld twice, no other row to read", [plain, twice],
            {I1: (round(net - tax, 2), net)})
-    # Shown in its own column and never withheld: ДДФЛ is 10% of the base and no more, so
-    # it is not in there either, and the chain does not close.
+    # Shown in its own column and not withheld: ДДФЛ is 10% of the base and no more, so it
+    # is not in there either. The law gives until the end of the next month, so with no
+    # other row to show the file withholds it, the coverage names the row - not a finding.
     unwithheld = dict(row("Лице 2", 1600.00, 1600.00), **{"Данък ваучери": tax})
     net = unwithheld["НЕТО за изплащане"]
-    expect("voucher tax shown but not withheld", [plain, unwithheld],
-           {I1: (net, round(net - tax, 2))}, texts=("данък ваучери 3.34",))
+
+    def named(label, rows, want, expected=None, **kw):
+        cov = expect(label, rows, expected or {}, **kw)
+        said = "ваучери, който не се вижда удържан" in A.coverage_report([cov])
+        if cov["voucher_tax_unwithheld"] != want or said != bool(want):
+            fail(f"2027: {label}: the coverage names {cov['voucher_tax_unwithheld']} as not "
+                 f"withheld, expected {want}")
+
+    named("voucher tax shown but not withheld", [plain, unwithheld], [3])
+    named("no voucher tax anywhere", [plain], [])
+    # No taxable base in the file: inside ДДФЛ or not withheld, and nothing says which.
+    named("voucher tax shown, no taxable base to compare with",
+          [plain, dict(unwithheld, **{"Данъчна основа": None})], [3])
+    # Others on the sheet do withhold it: a finding, and still no due figure.
+    for layout in ("before", "after"):
+        named(f"voucher tax {layout}, one row not withheld",
+              [row("Лице 1", 1500.00, 1500.00, voucher_tax=tax, layout=layout), unwithheld],
+              [], {I1: (net, None)}, texts=("чл. 65, ал. 18", "данъкът върху ваучерите 3.34"))
+    # The base stated before the child relief, ДДФЛ after it: 10% of the difference is
+    # still 10%, with the tax withheld or not.
+    relief = lambda **kw: (lambda r: dict(  # noqa: E731
+        r, **{"Данъчна основа": round(r["Данъчна основа"] + 416.66, 2)}))(
+            row("Лице 2", 1600.00, 1600.00, child_relief=416.66, **kw))
+    named("not withheld, base before the relief",
+          [plain, dict(relief(), **{"Данък ваучери": tax})], [3])
+    for layout in ("before", "after", "inside"):
+        named(f"voucher tax {layout}, base before the relief",
+              [plain, relief(voucher_tax=tax, layout=layout)], [])
+    # A refund of what was withheld in excess is the same column with a minus.
+    for layout in ("before", "after", "inside"):
+        back = row("Лице 2", 1600.00, 1600.00, voucher_tax=-7.16, layout=layout)
+        named(f"a refund of voucher tax, {layout}", [plain, back], [])
+        wrong = dict(back, **{"НЕТО за изплащане": round(back["НЕТО за изплащане"] - 5, 2)})
+        due = back["НЕТО за изплащане"]
+        named(f"a refund of voucher tax, {layout}, wrong net", [plain, back, wrong], [],
+              {I1: (round(due - 5, 2), due)})
+        # The refund row is what shows where this file puts the tax.
+        pre = back["НЕТО преди удръжки"]
+        wrong = dict(back, **{"Име": "Лице 3", "НЕТО преди удръжки": round(pre - 10, 2)})
+        named(f"a refund of voucher tax, {layout}, wrong subtotal", [plain, back, wrong], [],
+              {I1: (round(pre - 10, 2), pre)})
     # A wrong subtotal and nothing on the sheet to say which side it is on: a finding,
     # both figures named and neither called the due one.
     wrong = row("Лице 2", 1600.00, 1600.00, voucher_tax=tax)
