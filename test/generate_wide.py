@@ -111,8 +111,19 @@ LAST = ["Аврамов", "Бакалов", "Влахов", "Гошев", "Да�
 DEPARTMENTS = ["Разработка", "Внедряване", "Поддръжка", "Операции", "Администрация"]
 COMPANIES = ["Тестова Дигитал", "Пробна Софтуер", "Примерна Интеграции",
              "Демонстрационна Системи", "Условна Технолоджи"]
-MONTHS_BG = {6: "юни", 7: "юли", 8: "август", 9: "септември", 10: "октомври",
-             11: "ноември"}
+MONTHS_BG = dict(enumerate(
+    ["януари", "февруари", "март", "април", "май", "юни", "юли", "август", "септември",
+     "октомври", "ноември", "декември"], start=1))
+
+
+def months_for(year):
+    """The months a seed draws from. All twelve, except in 2026 and in a year without
+    rates: those seeds are what every paid eval transcript is graded against, and drawing
+    from a longer list would move every one of them.
+    """
+    if year in M.RATES_KNOWN_YEARS and year != 2026:
+        return list(range(1, 13))
+    return [6, 7, 8, 9, 10, 11]
 
 
 def _name(rnd, used):
@@ -1094,7 +1105,7 @@ def generate(seed, month=None, year=2026, bonus_in_base=None):
     eval needs it pinned, because a cloned skill has no plugin setting and applies the
     documented default."""
     rnd = random.Random(seed)
-    month = month or rnd.choice([6, 7, 8, 9, 10, 11])
+    month = month or rnd.choice(months_for(year))
     norm = M.working_days(year, month)
     # A year the reference file has no thresholds for is built the way a real payroll is
     # built every January: by copying last year's file forward, so it carries the last
@@ -1359,7 +1370,8 @@ def generate(seed, month=None, year=2026, bonus_in_base=None):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--seed", type=int, default=1)
-    ap.add_argument("--month", type=int, default=None, choices=[6, 7, 8, 9, 10, 11])
+    ap.add_argument("--month", type=int, default=None, choices=range(1, 13),
+                    metavar="1-12")
     ap.add_argument("--year", type=int, default=2026,
                     help="a year outside RATES_KNOWN_YEARS builds the refusal fixture")
     a = ap.parse_args()

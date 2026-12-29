@@ -345,18 +345,74 @@ def main():
                 print(f"  MISMATCH    {label}")
                 print(f"              for_period(): {v} | trz_model.py: {want}")
                 failed.append(label)
-    # previous_period() crosses the year boundary, for B4 in a year with one regime.
-    for year, month, want in ((2027, 1, M.REGIMES["H2"]["max_insurable"]),
-                              (2026, 8, M.REGIMES["H1"]["max_insurable"]),
-                              (2026, 1, None), (2028, 1, None)):
+    # earlier_periods() crosses the year boundary, for B4 in a year with one regime.
+    # Latest first: December's figure is the one a January file most likely carries.
+    h1, h2 = (M.REGIMES[k]["max_insurable"] for k in ("H1", "H2"))
+    for year, month, want in ((2027, 1, [h2, h1]), (2027, 12, [h2, h1]),
+                              (2026, 8, [h1]), (2026, 1, []), (2028, 1, [])):
         period_checks += 1
-        label = f"scripts/rates.py previous_period('max_insurable') for {year}-{month:02d}"
-        v = SR.previous_period(SKILL_DIR, "max_insurable", year, month)
+        label = f"scripts/rates.py earlier_periods('max_insurable') for {year}-{month:02d}"
+        v = SR.earlier_periods(SKILL_DIR, "max_insurable", year, month)
         if v == want:
             print(f"  ok          {label:58} {v}")
         else:
             print(f"  MISMATCH    {label}")
-            print(f"              previous_period(): {v} | expected: {want}")
+            print(f"              earlier_periods(): {v} | expected: {want}")
+            failed.append(label)
+
+    # What the three lookups refuse. The reference file is correct, so none of it can
+    # show a refusal; these rows are invented (1.00, 2.00 ... are not rates) and are
+    # rendered in the shape of the real one, read off its own text.
+    shape = re.search(SR.PERIOD_PATTERNS["max_insurable"], SR._read_all(SKILL_DIR))
+    refusals = (
+        # rows as (start, end, value), then lookup, then the answer for 2031-01
+        ("two rows disagree on the month",
+         [("01.01.2031", "31.12.2031", 2), ("01.01.2031", "31.12.2031", 3)],
+         SR.for_period, None),
+        ("two rows agree on the month",
+         [("01.01.2031", "31.12.2031", 2), ("01.01.2031", "31.12.2031", 2)],
+         SR.for_period, 2.0),
+        ("an impossible date is not a row", [("01.13.2031", "31.12.2031", 2)],
+         SR.for_period, None),
+        ("no row for the month", [("01.01.2030", "31.12.2030", 1)],
+         SR.earlier_periods, []),
+        ("two rows starting on different days cover the month",
+         [("01.01.2030", "31.12.2030", 1), ("01.01.2031", "31.12.2031", 2),
+          ("15.12.2030", "31.12.2031", 2)], SR.earlier_periods, []),
+        ("a row that overlaps this one is not an earlier period",
+         [("01.06.2030", "30.06.2031", 2), ("01.01.2029", "31.12.2030", 1),
+          ("01.02.2031", "31.12.2031", 4)], SR.earlier_periods, []),
+        ("latest first, a repeated value once",
+         [("01.01.2028", "31.12.2028", 5), ("01.01.2029", "31.12.2029", 1),
+          ("01.01.2030", "31.12.2030", 5), ("01.01.2031", "31.12.2031", 2)],
+         SR.earlier_periods, [5.0, 1.0]),
+        ("a later year is not an earlier period",
+         [("01.01.2031", "31.12.2031", 2), ("01.01.2032", "31.12.2032", 3)],
+         SR.earlier_periods, []),
+        ("the other half only, not the month's own",
+         [("01.01.2031", "30.06.2031", 2), ("01.07.2031", "31.12.2031", 3),
+          ("01.01.2030", "31.12.2030", 1)], SR.other_periods_in_year, [3.0]),
+    )
+    real = SR._read_all
+    for name, rows, lookup, want in refusals:
+        period_checks += 1
+        text = ""
+        for a, b, v in rows:
+            line = shape.group(0)
+            for old, new in zip(shape.groups(), (a, b, f"{v:.2f}")):
+                line = line.replace(old, new, 1)
+            text += line + "\n"
+        label = f"scripts/rates.py {lookup.__name__}(): {name}"
+        SR._read_all = lambda skill_dir, text=text: text
+        try:
+            v = lookup(SKILL_DIR, "max_insurable", 2031, 1)
+        finally:
+            SR._read_all = real
+        if v == want:
+            print(f"  ok          {label:58} {v}")
+        else:
+            print(f"  MISMATCH    {label}")
+            print(f"              got: {v} | expected: {want}")
             failed.append(label)
 
     print("=" * 78)

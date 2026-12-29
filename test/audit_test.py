@@ -573,120 +573,278 @@ def run_hand_built(tmpdir):
 
 # ------------------------------------------------------------- January 2027
 # A sheet of its own, because everything here is about what changes on 1 January 2027 and
-# the 06.2026 fixture above cannot show it. The rates are read, never typed: the shapes
-# are built from what scripts/rates.py returns for the two periods.
-def _y2027_row(name, gross, insurable, voucher_tax=0.0, tax_before_net=False,
-               child_relief=0.0, card=0.0):
+# the 06.2026 fixture above cannot show it. The rates are read, never typed: thresholds
+# from what scripts/rates.py returns for the two periods, percentages from the model
+# rates_test.py pins against the reference.
+def _y2027_row(name, gross, insurable, voucher_tax=0.0, layout="after",
+               child_relief=0.0, card=0.0, sick=0.0, comp_224=0.0, base=None):
     """One person working the whole month on a plain salary, every figure following.
 
-    `card` is a benefit in kind shown beside the pay and never part of БРУТО; whether it
-    is inside `insurable` is the caller's to decide."""
-    personal = round(insurable * 0.1378, 2)
-    base = round(max(0.0, gross - personal - child_relief), 2)
-    tax = round(base * 0.10, 2)
-    net_pre = round(gross - personal - tax - (voucher_tax if tax_before_net else 0), 2)
-    net = round(net_pre - (0 if tax_before_net else voucher_tax), 2)
-    row = dict(zip(HEADERS, [name, 20, gross, gross, insurable, base, tax, personal,
-                             net_pre, net] + [0] * (len(HEADERS) - 10)))
-    return dict(row, **{"Данък ваучери": voucher_tax, "Облекчение за деца": child_relief,
-                        "Карта (за сметка на работодателя)": card})
+    `layout` is where the file shows the voucher tax: taken "before" the subtotal,
+    "after" it, or already "inside" ДДФЛ. `card` is a benefit in kind shown beside the
+    pay and never part of БРУТО; whether it is inside `insurable` is the caller's to
+    decide. `base` is the pay for work when it is not the whole of `gross`."""
+    personal = round(insurable * M.EMPLOYEE_TOTAL / 100, 2)
+    taxable = round(max(0.0, gross - personal - child_relief), 2)
+    tax = round(taxable * M.TAX_RATE + (voucher_tax if layout == "inside" else 0), 2)
+    net_pre = round(gross - personal - tax
+                    - (voucher_tax if layout == "before" else 0), 2)
+    net = round(net_pre - (voucher_tax if layout == "after" else 0), 2)
+    row = dict.fromkeys(HEADERS, 0)
+    row.update({"Име": name, "Отраб. дни": 20,
+                "Основна за отработеното": round((base or gross) - sick - comp_224, 2),
+                "БРУТО": gross, "Осигурителен доход": insurable,
+                "Данъчна основа": taxable, "ДДФЛ": tax, "Лични вноски общо": personal,
+                "НЕТО преди удръжки": net_pre, "НЕТО за изплащане": net,
+                "Болнични (работодател)": sick, "Дни болничен": 1 if sick else 0,
+                "Обезщетение чл. 224": comp_224,
+                "Данък ваучери": voucher_tax, "Облекчение за деца": child_relief,
+                "Карта (за сметка на работодателя)": card})
+    return row
 
 
-def _y2027_book(path, rows, title="01.2027"):
-    headers = HEADERS + ["Данък ваучери", "Облекчение за деца"]
+def _y2027_book(path, rows, title="01.2027", drop=(), add=(), rename=None):
+    """`drop` leaves columns out, `add` writes headers no concept covers, `rename` gives
+    a column another name - the ways a real layout differs from this one."""
+    headers = [h for h in HEADERS + ["Данък ваучери", "Облекчение за деца"]
+               if h not in drop] + list(add)
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = title
     for c, h in enumerate(headers, start=1):
-        ws.cell(1, c, h)
+        ws.cell(1, c, (rename or {}).get(h, h))
         for i, row in enumerate(rows, start=2):
-            ws.cell(i, c, row[h])
+            ws.cell(i, c, row.get(h, 0))
     wb.save(path)
     return path
 
 
+def _findings(rows, tmpdir, **book):
+    """({id: (stated, due)}, findings, coverage of the one sheet)."""
+    path = _y2027_book(os.path.join(tmpdir, "y2027.xlsx"), rows, **book)
+    findings, coverage = A.check(path, kid="62", group="3", tzpb=0.4)
+    return {f["id"]: (f["stated"], f["due"]) for f in findings}, findings, coverage[0]
+
+
+def _expect(label, rows, expected, tmpdir, composition=True, texts=(), **book):
+    """One sheet, exactly the findings in `expected` and nothing else. `texts` must
+    appear in what was raised; `composition` says whether that pass must have run."""
+    got, findings, cov = _findings(rows, tmpdir, **book)
+    want = {i: tuple(v if v is None else round(v, 2) for v in pair)
+            for i, pair in expected.items()}
+    if len(findings) != len(got) or got != want:
+        fail(f"{label}: expected {want or 'nothing'}, got "
+             f"{[(f['id'], f['stated'], f['due']) for f in findings] or 'nothing'}")
+        return cov
+    if cov["composition_ran"] != composition:
+        fail(f"{label}: composition_ran is {cov['composition_ran']} - "
+             f"{cov['composition_gate_reason']}")
+        return cov
+    said = " ".join(f["text"] for f in findings)
+    for text in texts:
+        if text not in said:
+            fail(f"{label}: no finding says {text!r} - got {said!r}")
+            return cov
+    year = (book.get("title") or "01.2027")[-4:]
+    for f in findings:
+        # The act cited is the payroll's own year's, and the reference carries it.
+        if f["id"] == A.B4_ABOVE_MAX_INSURABLE and year not in f["basis"]:
+            fail(f"{label}: B4 cites {f['basis']!r}")
+        problem = grounded(f["id"], f["basis"])
+        if problem:
+            fail(f"{label}: {problem}")
+    print(f"ok   {label:60s} -> {sorted(got) or 'nothing'}")
+    return cov
+
+
 def run_2027(tmpdir):
-    old = A.R.for_period(A.SKILL_DIR, "max_insurable", 2026, 12)
-    new = A.R.for_period(A.SKILL_DIR, "max_insurable", 2027, 1)
+    cap = lambda y, m: A.R.for_period(A.SKILL_DIR, "max_insurable", y, m)  # noqa: E731
+    old, new, older = cap(2026, 12), cap(2027, 1), cap(2026, 1)
     old_wage = A.R.for_period(A.SKILL_DIR, "min_wage_month", 2026, 12)
     new_wage = A.R.for_period(A.SKILL_DIR, "min_wage_month", 2027, 1)
-    plain = _y2027_row("Лице 1", 1500.00, 1500.00)
-    cases = [
-        ("a clean January", [plain, _y2027_row("Лице 2", new + 600, new)], {}),
-        # December's file copied forward: accruals over the old cap, declared at it.
-        ("December's cap carried over", [plain, _y2027_row("Лице 2", new + 600, old)],
-         {A.B4_ABOVE_MAX_INSURABLE: (old, new)}),
-        # Between the two caps the due figure is the accruals, not the new cap.
-        ("the old cap, accruals between the two",
-         [plain, _y2027_row("Лице 2", old + 50, old)],
-         {A.B4_ABOVE_MAX_INSURABLE: (old, old + 50)}),
-        # Past the old cap only once the card is counted, in a file whose other rows
-        # count it: the old cap explains the figure, so it is not "unexplained".
-        ("the old cap, exceeded only with the card in",
-         [_y2027_row(f"Лице {i}", 1500.00 + i, 1550.00 + i, card=50.00)
-          for i in (1, 2, 3)] + [_y2027_row("Лице 4", old - 20, old, card=50.00)],
-         {A.B4_ABOVE_MAX_INSURABLE: (old, old + 30)}),
-        # The same row where no other row shows a practice: silent on the cap, and the
-        # existing "cannot be established" note says why.
-        ("the same row with no practice to read",
-         [plain, _y2027_row("Лице 2", old - 20, old, card=50.00)],
-         {A.F10_PRACTICE_NOT_ESTABLISHABLE: (None, None)}),
-        # Over the old cap on pay alone, no practice for the card: the finding stands,
-        # the due figure is only a floor and is not stated as one.
-        ("the old cap with the card's practice unknown",
-         [plain, _y2027_row("Лице 2", old + 50, old, card=20.00)],
-         {A.B4_ABOVE_MAX_INSURABLE: (old, None),
-          A.F10_PRACTICE_NOT_ESTABLISHABLE: (None, None)}),
-        # The same figure as a salary somebody simply earns - not a stale cap.
-        ("a salary equal to the old cap", [plain, _y2027_row("Лице 2", old, old)], {}),
-        # Last year's minimum wage: both floors, and nothing about a cap.
-        ("December's minimum wage carried over",
-         [plain, _y2027_row("Лице 2", old_wage, old_wage)],
-         {A.B1_BELOW_MIN_WAGE: (old_wage, new_wage),
-          A.B5_INSURABLE_BELOW_MIN_WAGE: (old_wage, new_wage)}),
-        ("voucher tax withheld after the subtotal",
-         [plain, _y2027_row("Лице 2", 1600.00, 1600.00, voucher_tax=3.34)], {}),
-        ("voucher tax withheld before the subtotal",
-         [plain, _y2027_row("Лице 2", 1600.00, 1600.00, voucher_tax=3.34,
-                            tax_before_net=True)], {}),
-        ("child relief in the monthly base",
-         [plain, _y2027_row("Лице 2", 1600.00, 1600.00, child_relief=100.00)], {}),
-    ]
-    # Shown in its own column and never withheld: the net is short of nothing on paper
-    # and the chain does not close.
-    unwithheld = _y2027_row("Лице 2", 1600.00, 1600.00)
-    unwithheld["Данък ваучери"] = 3.34
-    net = unwithheld["НЕТО за изплащане"]
-    cases.append(("voucher tax shown but not withheld", [plain, unwithheld],
-                  {A.I1_VERTICAL: (net, round(net - 3.34, 2))}))
-    # Withheld twice - before the subtotal and again after it.
-    twice = _y2027_row("Лице 2", 1600.00, 1600.00, voucher_tax=3.34, tax_before_net=True)
+    B4, F1, I1 = A.B4_ABOVE_MAX_INSURABLE, A.F1_INSURABLE_UNEXPLAINED, A.I1_VERTICAL
+    F10 = A.F10_PRACTICE_NOT_ESTABLISHABLE
+    row = _y2027_row
+    plain = row("Лице 1", 1500.00, 1500.00)
+
+    def expect(label, rows, expected, **kw):
+        return _expect(f"2027: {label}", rows, expected, tmpdir, **kw)
+
+    # ---------------------------------------------------- the cap over the year boundary
+    expect("a clean January", [plain, row("Лице 2", new + 600, new)], {})
+    # December's file copied forward: accruals over the old cap, declared at it.
+    expect("December's cap carried over", [plain, row("Лице 2", new + 600, old)],
+           {B4: (old, new)})
+    # Not updated since July: an earlier cap still, the same rule.
+    expect("July's cap carried over", [plain, row("Лице 2", new + 600, older)],
+           {B4: (older, new)})
+    # Between the two caps the due figure is the accruals, not the new cap.
+    expect("the old cap, accruals between the two", [plain, row("Лице 2", old + 50, old)],
+           {B4: (old, old + 50)})
+    # Past the old cap only once the card is counted, in a file whose other rows count
+    # it: the old cap explains the figure, so it is not "unexplained".
+    expect("the old cap, exceeded only with the card in",
+           [row(f"Лице {i}", 1500.00 + i, 1550.00 + i, card=50.00) for i in (1, 2, 3)]
+           + [row("Лице 4", old - 20, old, card=50.00)], {B4: (old, old + 30)})
+    # The same row where no other row shows a practice: silent on the cap, and the
+    # existing "cannot be established" note says why.
+    expect("the same row with no practice to read",
+           [plain, row("Лице 2", old - 20, old, card=50.00)], {F10: (None, None)})
+    # Over the old cap on pay alone, no practice for the card: the finding stands, the
+    # due figure is only a floor and is not stated as one.
+    expect("the old cap with the card's practice unknown",
+           [plain, row("Лице 2", old + 50, old, card=20.00)],
+           {B4: (old, None), F10: (None, None)}, texts=("поне",))
+    # The same figure as a salary somebody simply earns - not a stale cap.
+    expect("a salary equal to the old cap", [plain, row("Лице 2", old, old)], {})
+    # чл. 224 on top of that salary owes no contributions: still not a stale cap.
+    expect("a salary equal to the old cap, and чл. 224 pay",
+           [plain, row("Лице 2", old + 500, old, comp_224=500.00)], {})
+    # Past the old cap only with the sick pay in. Two causes give this figure - the cap,
+    # or sick pay left out of the base - and the finding names both.
+    expect("the old cap, exceeded only with the sick pay in",
+           [plain, row("Лице 2", old + 45, old, sick=45.00)],
+           {B4: (old, old + 45)}, texts=("(45.00) са пропуснати", "F9"))
+    # Last year's minimum wage: both floors, and nothing about a cap.
+    expect("December's minimum wage carried over",
+           [plain, row("Лице 2", old_wage, old_wage)],
+           {A.B1_BELOW_MIN_WAGE: (old_wage, new_wage),
+            A.B5_INSURABLE_BELOW_MIN_WAGE: (old_wage, new_wage)})
+
+    # -------------------- the same boundary where the composition pass cannot run
+    small = ("Карта (за сметка на работодателя)", "Обезщетение чл. 224", "Бонус",
+             "Доброволно здравно осигуряване (премия)")
+    for label, kw in (("a small layout", {"drop": small}),
+                      ("an unrecognised column", {"add": ("Кол. 14 (стара)",)})):
+        cov = expect(f"December's cap, {label}", [plain, row("Лице 2", new + 600, old)],
+                     {B4: (old, new)}, composition=False, **kw)
+        text = A.coverage_report([cov])
+        if cov["stale_cap_check"] != "known" or "разпознатите начисления" not in text:
+            fail(f"2027: {label}: the coverage does not say the cap was compared with the "
+                 f"recognised columns only - {cov['stale_cap_check']}")
+        # What is known is a floor: below the new cap it is not the due figure.
+        expect(f"between the two caps, {label}", [plain, row("Лице 2", old + 50, old)],
+               {B4: (old, None)}, composition=False, texts=("поне",), **kw)
+        expect(f"a salary equal to the old cap, {label}",
+               [plain, row("Лице 2", old, old)], {}, composition=False, **kw)
+    # чл. 224 under its everyday name contains „платен отпуск“, which is insurable.
+    expect("чл. 224 under its everyday name",
+           [plain, row("Лице 2", old + 500, old, comp_224=500.00)], {},
+           rename={"Обезщетение чл. 224": "Обезщетение за неизползван платен отпуск"})
+    # A length of service or a rate is not an amount, whatever concept it was read as.
+    for header in ("Стаж", "Прослужено време %"):
+        years = dict(row("Лице 2", old, old), **{"Клас сума": 12})
+        expect(f"„{header}“ is not income", [plain, years], {}, composition=False,
+               drop=small, rename={"Клас сума": header})
+    # Nothing to compare the cap with: said, not passed over.
+    cov = expect("no accruals column", [plain], {}, composition=False,
+                 drop=("Основна за отработеното",))
+    if cov["stale_cap_check"] != "none" or \
+            "не е проверен — няма колона" not in A.coverage_report([cov]):
+        fail(f"2027: the coverage does not say the old cap was not checked - "
+             f"{cov['stale_cap_check']}")
+    # Inside 2026 there is no year boundary to report on.
+    cov = expect("June 2026 says nothing about it", [row("Лице 1", 1500.00, 1500.00)], {},
+                 composition=False, drop=small, title="06.2026")
+    if "предходна година" in A.coverage_report([cov]):
+        fail("2026: the coverage names the year-boundary check on a 2026 sheet")
+
+    # ------------------------------------------- the cap as the limit of what F1 asks for
+    for title, limit in (("01.2027", new), ("09.2026", old)):
+        # Declared low on an income over the cap: what is due is the cap.
+        expect(f"{title}: under-declared over the cap",
+               [plain, row("Лице 2", limit + 1100, 2000.00)], {F1: (2000.00, limit)},
+               title=title, texts=("ограничено до максималния",))
+        # Exactly the cap: correct, and nothing to report.
+        expect(f"{title}: at the cap", [plain, row("Лице 2", limit + 1100, limit)], {},
+               title=title)
+        # Over the cap: one finding, not B4 for the cap beside F1 for the accruals.
+        expect(f"{title}: declared over the cap",
+               [plain, row("Лице 2", limit + 1100, limit + 100)],
+               {B4: (limit + 100, limit)}, title=title)
+        # Over the cap on an income that never reaches it: due is the income.
+        expect(f"{title}: declared over the cap, income under it",
+               [plain, row("Лице 2", 1900.00, limit + 100)],
+               {B4: (limit + 100, 1900.00)}, title=title)
+    # Inside a split year the other half's cap is enough on its own.
+    expect("09.2026: the first half's cap", [plain, row("Лице 2", old + 100, older)],
+           {B4: (older, old)}, title="09.2026")
+    # A cap that did not change with the year: the row at it is right, not stale.
+    real = A.R.earlier_periods
+    A.R.earlier_periods = lambda *a: [new]
+    try:
+        for kw in ({}, {"composition": False, "drop": small}):
+            expect("the same cap two years running, " + ("small" if kw else "full")
+                   + " layout", [plain, row("Лице 2", new + 600, new)], {}, **kw)
+    finally:
+        A.R.earlier_periods = real
+    # No cap for the period: a capped row and an understated one are the same figure.
+    for title in ("12.2025", "01.2028"):
+        cov = expect(f"{title}: no cap on record, a row at some cap",
+                     [plain, row("Лице 2", 5130.00, 4130.00)], {}, composition=False,
+                     title=title)
+        if "няма максимален осигурителен доход" not in A.coverage_report([cov]):
+            fail(f"{title}: the coverage does not say why the composition was not checked")
+
+    # ------------------------------------------------ where the file shows the voucher tax
+    tax = 3.34
+    for layout in ("before", "after", "inside"):
+        person = lambda n, pay=1600.00, **kw: row(  # noqa: E731
+            f"Лице {n}", pay, pay, voucher_tax=tax, layout=layout, **kw)
+        expect(f"voucher tax {layout} the subtotal/ДДФЛ, alone", [plain, person(2)], {})
+        # The other rows say where this sheet puts it, so a row with a wrong subtotal is
+        # one wrong cell and the due figure is this layout's.
+        good = person(3)
+        wrong = dict(good, **{"НЕТО преди удръжки":
+                              round(good["НЕТО преди удръжки"] - 10, 2)})
+        pre = good["НЕТО преди удръжки"]
+        expect(f"voucher tax {layout}: one wrong subtotal", [plain, person(2, 1700.0), wrong],
+               {I1: (round(pre - 10, 2), pre)},
+               texts=("данък ваучери 3.34",) if layout == "before" else ())
+        # An empty ДДФЛ cell: the chain from the subtotal on is still this layout's.
+        blank = dict(person(3), **{"ДДФЛ": None})
+        expect(f"voucher tax {layout}: an empty ДДФЛ cell", [person(2, 1700.0), blank], {})
+        # Taken once more than it is owed.
+        twice = person(3)
+        net = twice["НЕТО за изплащане"]
+        twice["НЕТО за изплащане"] = round(net - tax, 2)
+        expect(f"voucher tax {layout}: withheld twice", [person(2, 1700.0), twice],
+               {I1: (round(net - tax, 2), net)})
+    # Alone on the sheet the row still shows it: before the subtotal and again after it.
+    twice = row("Лице 2", 1600.00, 1600.00, voucher_tax=tax, layout="before")
     net = twice["НЕТО за изплащане"]
-    twice["НЕТО за изплащане"] = round(net - 3.34, 2)
-    cases.append(("voucher tax withheld twice", [plain, twice],
-                  {A.I1_VERTICAL: (round(net - 3.34, 2), net)}))
-    for label, rows, expected in cases:
-        path = _y2027_book(os.path.join(tmpdir, "y2027.xlsx"), rows)
-        findings, coverage = A.check(path, kid="62", group="3", tzpb=0.4)
-        got = {f["id"]: (f["stated"], f["due"]) for f in findings}
-        want = {i: tuple(v if v is None else round(v, 2) for v in pair)
-                for i, pair in expected.items()}
-        if len(findings) != len(got) or got != want:
-            fail(f"2027, {label}: expected {want or 'nothing'}, got "
-                 f"{[(f['id'], f['stated'], f['due']) for f in findings] or 'nothing'}")
-            continue
-        if not coverage[0]["composition_ran"]:
-            fail(f"2027, {label}: the composition pass did not run - "
-                 f"{coverage[0]['composition_gate_reason']}")
-            continue
-        # The act cited is the payroll's own year's, and the reference carries it.
-        for f in findings:
-            if f["id"] == A.B4_ABOVE_MAX_INSURABLE and "2027" not in f["basis"]:
-                fail(f"2027, {label}: B4 cites {f['basis']!r}")
-            problem = grounded(f["id"], f["basis"])
-            if problem:
-                fail(f"2027, {label}: {problem}")
-        print(f"ok   2027: {label:42s} -> {sorted(got) or 'nothing'}")
+    twice["НЕТО за изплащане"] = round(net - tax, 2)
+    expect("voucher tax withheld twice, no other row to read", [plain, twice],
+           {I1: (round(net - tax, 2), net)})
+    # Shown in its own column and never withheld: ДДФЛ is 10% of the base and no more, so
+    # it is not in there either, and the chain does not close.
+    unwithheld = dict(row("Лице 2", 1600.00, 1600.00), **{"Данък ваучери": tax})
+    net = unwithheld["НЕТО за изплащане"]
+    expect("voucher tax shown but not withheld", [plain, unwithheld],
+           {I1: (net, round(net - tax, 2))}, texts=("данък ваучери 3.34",))
+    # A wrong subtotal and nothing on the sheet to say which side it is on: a finding,
+    # both figures named and neither called the due one.
+    wrong = row("Лице 2", 1600.00, 1600.00, voucher_tax=tax)
+    pre = wrong["НЕТО преди удръжки"]
+    wrong.update({"НЕТО преди удръжки": round(pre - 10, 2),
+                  "НЕТО за изплащане": round(pre - 10, 2)})
+    expect("wrong subtotal, placement unknown", [plain, wrong],
+           {I1: (round(pre - 10, 2), None)},
+           texts=(f"{pre:.2f}", f"{pre - tax:.2f}", "не се вижда"))
+    # The same with no taxable base in the file: the other row's net is short of nothing,
+    # which is a tax inside ДДФЛ or one never withheld - no proof of where this file puts
+    # it, so the wrong row still has two possible figures. And that other row is silent.
+    closed = dict(row("Лице 3", 1700.00, 1700.00, voucher_tax=tax, layout="inside"),
+                  **{"Данъчна основа": None})
+    expect("placement unknown, no taxable base in the file",
+           [closed, dict(wrong, **{"Данъчна основа": None})],
+           {I1: (round(pre - 10, 2), None)}, texts=("не се вижда",))
+    # And with no voucher tax anywhere: one wrong cell is one finding here too.
+    wrong = dict(plain, **{"НЕТО преди удръжки": round(plain["НЕТО преди удръжки"] - 10, 2)})
+    expect("wrong subtotal, no voucher tax", [wrong],
+           {I1: (wrong["НЕТО преди удръжки"], plain["НЕТО преди удръжки"])})
+    expect("child relief in the monthly base",
+           [plain, row("Лице 2", 1600.00, 1600.00, child_relief=100.00)], {})
 
 
 def check_day_concepts():

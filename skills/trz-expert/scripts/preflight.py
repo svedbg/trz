@@ -75,6 +75,7 @@ MISSING_REQUIRED = "MISSING_REQUIRED"
 UNKNOWN_COLUMNS = "UNKNOWN_COLUMNS"
 DUPLICATE_CONCEPT = "DUPLICATE_CONCEPT"
 MID_YEAR_BOUNDARY = "MID_YEAR_BOUNDARY"
+YEAR_BOUNDARY = "YEAR_BOUNDARY"
 MAPPING_UNKNOWN_CONCEPT = "MAPPING_UNKNOWN_CONCEPT"
 MAPPING_COLUMN_ABSENT = "MAPPING_COLUMN_ABSENT"
 ERROR_CELLS = "ERROR_CELLS"
@@ -126,12 +127,12 @@ CONCEPTS = {
     "данъчна основа": (True,  ["данъчна основа", "основа за данък",
                                "облагаема основа"]),
     # From 2027 (чл. 38, ал. 16 and чл. 65, ал. 18 ЗДДФЛ): a final tax the employer
-    # withholds on food vouchers, separate from the 10% advance tax. Listed BEFORE
-    # „данък“ because the substring pass takes the first concept that matches: otherwise
-    # „Данък ваучери“ reads as a second „данък“ column and DUPLICATE_CONCEPT stops the
-    # whole file.
+    # withholds on food vouchers, separate from the 10% advance tax. Read as „данък“ it
+    # makes the sheet name the tax twice and DUPLICATE_CONCEPT stops the whole file.
+    # The spellings here are only the plain ones - the word order and the punctuation
+    # vary too much for a list, so final_tax_concept() decides the rest.
     "данък ваучери":  (False, ["данък ваучери", "данък върху ваучери", "ддфл ваучери",
-                               "окончателен данък ваучери", "данък ваучери за храна"]),
+                               "окончателен данък"]),
     "данък":          (True,  ["ддфл", "данък", "данък общ доход", "дод"]),
     "лични вноски":   (True,  ["лични вноски общо", "лични осигуровки",
                                "осигуровки лице", "лични вноски"]),
@@ -168,10 +169,18 @@ CONCEPTS = {
     # used - an unrecognised one here is exactly the false-positive risk K1 already
     # taught this file to fear, so audit.py refuses those checks outright rather than
     # guess when UNKNOWN_COLUMNS is non-empty (see analyse()).
+    #
+    # чл. 224 before „платен отпуск“: under its everyday name it contains that spelling,
+    # and the two are opposites - one is insurable income, the other owes no
+    # contributions at all (чл. 1, ал. 8, т. 7 НЕВДПОВ).
+    "обезщетение чл. 224": (False, ["обезщетение чл. 224", "обезщетение по чл. 224",
+                               "обезщетение за неизползван платен отпуск",
+                               "обезщетение неизползван платен отпуск",
+                               "обезщетение за неизползван отпуск",
+                               "обезщетение неизползван отпуск"]),
     "платен отпуск":  (False, ["платен отпуск", "възнаграждение за отпуск",
                                "сума платен отпуск"]),
     "бонус":          (False, ["бонус", "бонуси"]),
-    "обезщетение чл. 224": (False, ["обезщетение чл. 224", "обезщетение по чл. 224"]),
     "удръжка доброволно осиг.": (False, ["удръжка доброволно осиг. (лична)",
                                "удръжка доброволно осигуряване"]),
     "удръжка живот":  (False, ["удръжка застраховка живот (лична)",
@@ -182,8 +191,15 @@ CONCEPTS = {
     # чл. 22г1 ЗДДФЛ from 2027, § 3 ПЗР ЗДБРБ in 2026: the child relief taken monthly
     # through the employer. No script computes with it - F7 is the model's check - but a
     # sheet that shows it must not lose the insurable-income pass over an "unknown" column.
+    # The relief for a child with a disability (чл. 22г) is a second, separate amount and
+    # often a second column. Both are in EXACT_ONLY below.
     "облекчение деца": (False, ["облекчение деца", "облекчение за деца",
                                "данъчно облекчение деца", "данъчно облекчение за деца"]),
+    "облекчение дете с увреждане": (False, [
+        "облекчение дете с увреждане", "облекчение за дете с увреждане",
+        "облекчение деца с увреждания", "облекчение за деца с увреждания",
+        "данъчно облекчение за дете с увреждане",
+        "данъчно облекчение за деца с увреждания"]),
     # B1/B5 (2.18.0): the minimum wage is proportional to contracted time (chl 1 ал.2
     # НСОРЗ), and a part-time row compared against the full МРЗ is a false positive
     # audit.py's own suite-1 fixture caught directly - Стефка Ангелова, 4 hours a day,
@@ -191,6 +207,13 @@ CONCEPTS = {
     "часове на ден":  (False, ["раб. време (ч/ден)", "работно време (часове)",
                                "часове на ден", "договорени часове"]),
 }
+
+# Concepts recognised by their exact spelling and by nothing looser. No script computes
+# with them, so all a guess could do is claim a neighbour - „Брой деца за облекчение“,
+# „Основа след облекчение за деца“ - and turn a correct sheet into a blocking
+# DUPLICATE_CONCEPT. A header that is close but not exact stays an unknown column, which
+# is reported and does not block; the mapping names it if it matters.
+EXACT_ONLY = {"облекчение деца", "облекчение дете с увреждане"}
 
 # Concepts never written into the normalised extract. „име" is the payroll's personal
 # data; the extract is keyed by row instead, and the audit asks for a name only if a
@@ -306,12 +329,39 @@ class Mapping:
         return norm(header) in self.ignore
 
 
+# A tax word followed by one of these and then by the voucher or final tax: a column
+# that says what it does (or does not) include is the income tax itself, not the final
+# one. „ДДФЛ общо (вкл. данък ваучери)“, „Данък без ваучери“.
+_INCOME_TAX_WITH = re.compile(
+    r"\b(?:данък|ддфл)\b.*(?:\bвкл|\bс\b|\bсъс\b|\bи\b|\bплюс\b|\+|\bбез\b)"
+    r".*(?:ваучер|окончателен)")
+
+
+def final_tax_concept(h):
+    """„данък ваучери“ or „данък“ for a normalised header that speaks of both a tax and
+    the vouchers (or of a final tax), None when it speaks of something else.
+
+    Decided from the words, not from a spelling list: „Данък (ваучери)“, „Ваучери -
+    данък 7%“ and „Окончателен данък 7%“ are one column under three names, and the
+    substring pass finds „данък“ inside each of them before anything else can match. A
+    taxable base is neither tax, whatever it mentions.
+    """
+    if not re.search(r"\b(?:данък|ддфл)\b", h):
+        return None
+    if not re.search(r"ваучер|\bокончателен (?:данък|ддфл)\b", h):
+        return None
+    if re.search(r"основа|облагаем", h):
+        return None
+    return "данък" if _INCOME_TAX_WITH.search(h) else "данък ваучери"
+
+
 def classify(header, mapping=None):
     """The concept a header names, or None.
 
     The declared mapping wins outright - it is the company saying what its own column
     is, against which a guess has no standing. Then three passes, narrowest first:
-    exact spelling, substring, and every word of a spelling present in any order. The
+    exact spelling, substring, and every word of a spelling present in any order - with
+    the two withheld taxes told apart after the first, see final_tax_concept(). The
     last pass recognises „Болнични от работодател" as „Болнични (работодател)": real
     headers insert a preposition, a bracket or a unit into an otherwise standard name.
     """
@@ -325,12 +375,19 @@ def classify(header, mapping=None):
     for concept, (_, spellings) in CONCEPTS.items():
         if h in spellings:
             return concept
-    for concept, (_, spellings) in CONCEPTS.items():
+    tax = final_tax_concept(h)
+    if tax:
+        return tax
+    if "неплатен" in h:                  # „платен отпуск“ is a substring of its opposite
+        return None
+    guessable = [(c, spellings) for c, (_, spellings) in CONCEPTS.items()
+                 if c not in EXACT_ONLY]
+    for concept, spellings in guessable:
         for s in spellings:
             if len(s) >= 5 and s in h:
                 return concept
     words = set(re.findall(r"\w+", h))
-    for concept, (_, spellings) in CONCEPTS.items():
+    for concept, spellings in guessable:
         for s in spellings:
             # Tokens of four characters or more, and at least two of them. Three-letter
             # fragments are too generic to carry a match: „раб. дни" claimed
@@ -531,6 +588,12 @@ def analyse(path, mapping=None, kid=None, group=None, tzpb=None):
             for a, b in out["boundaries"]:
                 if a.year == y and a <= dt.date(y, m, 1) <= b and (a.month, a.day) != (1, 1):
                     info["signals"].append((MID_YEAR_BOUNDARY, f"{a:%d.%m.%Y}"))
+                    break
+                # The other place a copied sheet carries the wrong thresholds: January,
+                # built from December's file. January only - by February the file it is
+                # copied from is already this year's.
+                if m == 1 and a == dt.date(y, 1, 1):
+                    info["signals"].append((YEAR_BOUNDARY, f"{a:%d.%m.%Y}"))
                     break
 
         # Rows the reader does not see. Real exports hide them - a leaver, a correction,
@@ -734,6 +797,9 @@ def report(data):
                 L.append(f"  - режимът за периода започва на {ssig[MID_YEAR_BOUNDARY]} — "
                          f"праговете се сменят в средата на годината; лист, копиран от "
                          f"предходния месец, носи чужди прагове (K8)")
+            if YEAR_BOUNDARY in ssig:
+                L.append(f"  - първи месец на режима от {ssig[YEAR_BOUNDARY]} — лист, "
+                         f"копиран от декември, носи миналогодишните МРЗ, таван и МОД (K8)")
 
         total = s["formula_cells"] + s["value_cells"]
         if NO_FORMULAS in ssig:
@@ -807,7 +873,8 @@ def report(data):
     L.append("\n## Данни, които ги няма във файла\n")
     for label, value, why in (
             ("КИД на дружеството", data["kid"],
-             "без него B3 (МОД) е недостатъчни данни — не се сравнява с чужд бранш"),
+             "без него B3 (МОД) стига само до долната граница по група — не се сравнява "
+             "с чужд бранш"),
             ("квалификационна група", data["group"],
              "МОД се чете по група; редът от приложението към ЗБДОО се подава заедно с КИД"),
             ("ТЗПБ %", data["tzpb"],

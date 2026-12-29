@@ -218,6 +218,27 @@ A false positive fails exactly like a miss.
   half-covered (the taxable-base side of the same two ids is the deferred piece) -
   verified directly against `test/structural_test.py`'s own reference implementation,
   not only the manifest, because the two share ids with a check this file doesn't do.
+- **The 2027 rules added four places where `audit.py`/`preflight.py` must not guess.**
+  *Voucher tax in I1:* the final tax of чл. 38, ал. 16 ЗДДФЛ has no prescribed column
+  position, so `sheet_voucher_layouts()` learns it (before the net subtotal, after it, or
+  inside ДДФЛ) from the rows of the same sheet that already close; when no row proves a
+  layout the finding carries both figures and `due=None`. Do not hardcode the layout the
+  fixture happens to use - that raised I1 on every correct sheet of the other two.
+  *The stale cap in B4:* `stale_cap_finding()` runs on recognised columns alone, with no
+  zero-unknown-columns gate, because a copied December file is exactly the one nobody has
+  mapped yet; the price is that its due is "at least" until the composition pass runs, and
+  `stale_cap_check` in the coverage says which of the two happened. It compares against
+  income that carries contributions, never the gross - чл. 224 pay sits outside.
+  *No cap, no composition:* a period without a maximum insurable income in `stavki.md`
+  (2025 in leva, any year not yet added) skips the pass with its reason in the coverage.
+  *Child relief headers:* `EXACT_ONLY` in `preflight.py` holds the two чл. 22в/22г concepts
+  that only match in full: no script computes with them, so a guess could only claim a
+  neighbour („Брой деца за облекчение“) and block a correct sheet with `DUPLICATE_CONCEPT`; „данък“ against „данък ваучери“ is told apart by `final_tax_concept()`.
+- **Suite 2 and `audit_test.py` run once per year that has rates** (`REGIMES` in
+  `run_tests.py`), so every count quoted in the READMEs and the social card is a sum over
+  years. 2027 draws all twelve months; 2026 keeps June-November, because those seeds are
+  what every paid eval transcript was graded against and a longer list would move them all
+  (`months_for()` in `generate_wide.py`).
 - **`scripts/finding.py` is the one place `audit.py` and `k_checker.py` build a
   finding.** Before it, the two scripts built findings as ad hoc dicts with different
   field names for the same idea, and neither carried a `basis` field at all - a real

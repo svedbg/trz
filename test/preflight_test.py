@@ -102,13 +102,59 @@ def main():
         # „данък“ it made every such sheet name the tax twice - DUPLICATE_CONCEPT,
         # blocking - and the audit stopped on a correct file.
         for header in ("Данък ваучери", "Данък ваучери 7%", "ДДФЛ ваучери",
-                       "Окончателен данък ваучери"):
+                       "Окончателен данък ваучери", "Данък за ваучери",
+                       "Данък (ваучери)", "Данък - ваучери", "Данък в/у ваучери",
+                       "Ваучери - данък", "Данък 7% ваучери", "Данък ваучер",
+                       "Окончателен данък", "Окончателен данък 7%",
+                       "Окончателен данък (ваучери)", "В т.ч. данък ваучери"):
             check(P.classify(header) == "данък ваучери",
                   f"„{header}“ is the voucher tax, not a second income-tax column")
-        for header in ("ДДФЛ", "Данък", "Данък общ доход"):
-            check(P.classify(header) == "данък", f"„{header}“ is still the income tax")
-        check(P.classify("Данъчно облекчение за деца") == "облекчение деца",
-              "the monthly child relief is a concept of its own")
+        # A column that says it includes the voucher tax, or that it leaves it out, is
+        # the income tax itself: read as the voucher tax it left the sheet with none.
+        for header in ("ДДФЛ", "Данък", "Данък общ доход",
+                       "ДДФЛ общо (вкл. данък ваучери)", "Данък ЗДДФЛ с данък ваучери",
+                       "ДДФЛ + ваучери", "Данък без ваучери"):
+            check(P.classify(header) == "данък", f"„{header}“ is the income tax")
+        check(P.classify("Основа за данък ваучери") != "данък ваучери",
+              "the base of a tax is not the tax")
+        check(P.classify("Ваучери за храна") is None,
+              "the vouchers themselves are not a tax on them")
+        for header in ("Данъчно облекчение за деца", "Облекчение за деца"):
+            check(P.classify(header) == "облекчение деца",
+                  f"„{header}“ is the monthly child relief")
+        for header in ("Облекчение за деца с увреждания",
+                       "Облекчение за дете с увреждане"):
+            check(P.classify(header) == "облекчение дете с увреждане",
+                  f"„{header}“ is the second relief, a separate amount")
+        # Neighbours of the relief that are other quantities. Claimed by a loose match
+        # they made a correct sheet name the relief twice, which blocks.
+        for header in ("Брой деца за облекчение", "Основа след облекчение за деца",
+                       "Доход след облекчение за деца", "Неизползвано облекчение за деца",
+                       "Декларация за облекчение за деца",
+                       "Облекчение за деца, натрупано от началото на годината"):
+            check(P.classify(header) not in ("облекчение деца",
+                                             "облекчение дете с увреждане"),
+                  f"„{header}“ is not the relief itself")
+        for pair in (("Облекчение за деца", "Облекчение за деца с увреждания"),
+                     ("Брой деца за облекчение", "Облекчение за деца"),
+                     ("Данък ваучери", "Ваучери за храна")):
+            wb = G.clean()
+            ws = wb.active
+            end = ws.max_column
+            for k, header in enumerate(pair, start=1):
+                ws.cell(G.HEADER_ROW, end + k, header)
+            path = os.path.join(tmp, "pair.xlsx")
+            G.save(wb, path)
+            sig, _ = signals_for(path)
+            check(not sig & P.BLOCKING,
+                  f"„{pair[0]}“ beside „{pair[1]}“ does not stop the audit, "
+                  f"got {sorted(sig & P.BLOCKING)}")
+        # The compensation for unused leave owes no contributions; paid leave does. The
+        # everyday name of the first contains the name of the second.
+        check(P.classify("Обезщетение за неизползван платен отпуск")
+              == "обезщетение чл. 224", "чл. 224 is recognised by its everyday name")
+        check(P.classify("Неплатен отпуск") != "платен отпуск",
+              "unpaid leave is not paid leave")
         check(P.classify("Извънр. часове (раб. дни)") != "отработени дни",
               "an overtime-hours column is not mistaken for days worked")
         check(P.classify("Отработени часове") != "отработени дни",

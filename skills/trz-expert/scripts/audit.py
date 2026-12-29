@@ -16,7 +16,11 @@ What is covered, and why the rest of each group is not:
 * **I1 (vertical reconciliation)** - a payslip's own numbers must chain: БРУТО minus
   the personal contributions minus the tax gives НЕТО преди удръжки; that minus the
   three personal deductions gives НЕТО за изплащане. Pure row arithmetic, no rate
-  needed beyond what the row already states.
+  needed beyond what the row already states. From 2027 a second withheld tax can stand
+  in the chain - the final tax on food vouchers (чл. 38, ал. 16 ЗДДФЛ) - and no rule
+  says where a payroll shows it: before the subtotal, after it, or already inside
+  „ДДФЛ“. The sheet's own closed rows say which, see voucher_layouts(); where they do
+  not, either figure is accepted and none is named as the due one.
 * **I5, narrow** - an amount accrued for sick pay with zero sick days recorded is a
   contradiction regardless of any calendar. The fuller I5 ("do the day columns sum to
   the month's working-day norm") needs a public-holiday calendar this script does not
@@ -30,9 +34,12 @@ What is covered, and why the rest of each group is not:
   + болничен + майчинство any row declares (see the comment at the computation).
 * **B4 (maximum insurable income)** - a ceiling from the same file, exceeded or copied
   from another period. Inside one year a figure equal to the other half's cap is enough.
-  Across the year boundary (a January 2027 sheet still capped at December's figure) it
-  is not, because 2300.00 is also a salary people have: there the row's own accruals
-  must exceed the old cap, so that half runs only where the composition pass runs.
+  Across the year boundary (a January sheet still capped at December's figure) it is
+  not, because 2300.00 is also a salary people have: there the row's own accruals must
+  exceed the old cap. An unrecognised column can only add to those accruals, never take
+  away, so the comparison runs on every sheet with an „основна“ column; what needs the
+  composition pass is only the exact due figure below the new cap, and a row that gets
+  past the old one on a contested element.
 * **F5 (ТЗПБ)** - the accident-and-disease rate is rarely stated directly; it is
   extracted algebraically from the employer's total contributions the same way
   `proverki/f.md` describes, and compared against the rate the mapping declares for
@@ -70,8 +77,10 @@ What is covered, and why the rest of each group is not:
   (F10_practice_not_establishable names the gap instead of guessing through it).
   Skipped entirely for a row with no accruals for work (чл. 6, ал. 2 КСО - a benefit
   alone creates no insurable income) or sitting at the insurable-income cap (many
-  different compositions reach the same capped figure). Gated on the sheet having NO
-  unrecognised columns at all: an unrecognised accrual or benefit column would make a
+  different compositions reach the same capped figure). Gated on the reference having a
+  maximum insurable income for the period - without it a capped row and an understated
+  one are the same figure, and the threshold for the excess is in another currency
+  before 2026 - and on the sheet having NO unrecognised columns at all: an unrecognised accrual or benefit column would make a
   real composition silently unreachable, exactly the false-positive risk that limited
   K1/K3/K4/K7 in k_checker.py - in practice this means a mapping.yaml that declares
   every administrative/breakdown column (row numbers, department, per-fund
@@ -166,6 +175,15 @@ K2_HEADER_EXCLUDE = re.compile(r"остатък|полагаем|неизпол�
 # fails this test as the amount K2 says it is rather than as days.
 DAY_TOL = 0.005
 
+# What is insurable under every reading, for the year-boundary half of B4: pay for work
+# and paid leave (чл. 1, ал. 1 НЕВДПОВ) and the employer's sick pay (чл. 3, ал. 1).
+# Neither the contested elements nor чл. 224 are here.
+ALWAYS_INSURABLE = ("основна", "клас", "бонус", "платен отпуск", "болнични")
+# A header that says the column is a rate, a length of service or a balance, although the
+# concept it was read as is an amount. Added to an income it would make a salary of
+# exactly last year's cap look like more than it.
+NOT_AN_AMOUNT = re.compile(r"%|процент|стаж|годин|месец|" + K2_HEADER_EXCLUDE.pattern, re.I)
+
 DEDUCTION_CONCEPTS = ("удръжка доброволно осиг.", "удръжка живот", "удръжка карта")
 
 # The concepts the insurable-income composition needs every one of, to run at all on a
@@ -225,6 +243,133 @@ def _statutory_misplacements(work_base, insurable, el, tol):
     return out
 
 
+VOUCHER_LAYOUTS = ("before", "after", "inside")
+
+
+def voucher_layouts(danak, base, voucher_tax, tax_rate):
+    """Where this row's own tax figures allow the voucher tax to be, out of: taken before
+    the subtotal, taken after it, already inside „ДДФЛ“.
+
+    Only the taxable base tells the third from the first two: a „ДДФЛ“ of 10% of the base
+    does not contain it, one of 10% plus the voucher tax does. Where neither holds, or
+    the base is not there, all three stay possible - a column that says „данък ваучери“
+    and a net short of nothing is then either an unwithheld tax or one counted in the
+    column beside it, and the row alone cannot say which.
+    """
+    if None in (danak, base, tax_rate):
+        return VOUCHER_LAYOUTS
+    plain = round(base * tax_rate / 100.0, 2)
+    without = abs(danak - plain) <= TOL
+    included = abs(danak - round(plain + voucher_tax, 2)) <= TOL
+    if included and not without:
+        return ("inside",)
+    if without and not included:
+        return ("before", "after")
+    return VOUCHER_LAYOUTS
+
+
+def _net_chain(row, layout):
+    """The two figures the row's chain must close at under one voucher-tax layout:
+    (НЕТО преди удръжки, НЕТО за изплащане), None for a level with a missing input."""
+    v = row["voucher_tax"]
+    pre = net = None
+    if None not in (row["bruto"], row["lichni"], row["danak"]):
+        pre = round(row["bruto"] - row["lichni"] - row["danak"]
+                    - (v if layout == "before" else 0), 2)
+    if row["neto_pre"] is not None:
+        net = round(row["neto_pre"] - row["deductions"]
+                    - (v if layout == "after" else 0), 2)
+    return pre, net
+
+
+def _closes(row, layout):
+    pre, net = _net_chain(row, layout)
+    return (None not in (pre, net, row["neto_pre"], row["neto"])
+            and abs(row["neto_pre"] - pre) <= TOL and abs(row["neto"] - net) <= TOL)
+
+
+def sheet_voucher_layouts(rows, tax_rate):
+    """The layouts this sheet demonstrably uses: every one that some row closes under
+    while closing under none of the others its own tax figures allow. A row that closes
+    only as „inside“ proves it when its „ДДФЛ“ says so too, not when nothing does.
+    """
+    out = set()
+    for row in rows:
+        if row["voucher_tax"] <= TOL:
+            continue
+        own = voucher_layouts(row["danak"], row["base"], row["voucher_tax"], tax_rate)
+        closed = [x for x in own if _closes(row, x)]
+        if len(closed) == 1 and (closed[0] != "inside" or own == ("inside",)):
+            out.add(closed[0])
+    return out
+
+
+def vertical_findings(sheet, row, layouts, tax_rate):
+    """I1 for one row: the two levels of the chain, each compared against every
+    voucher-tax layout still possible for the row. `layouts` is what the sheet uses.
+
+    A wrong subtotal under a net that closes from the right one is one wrong cell, and
+    one finding: reported again at the second level it would ask for a net pay computed
+    from the figure the first finding has just called wrong.
+    """
+    ref = f"{sheet}!{row['row']}"
+    possible = ("none",)
+    if row["voucher_tax"] > 0:
+        own = voucher_layouts(row["danak"], row["base"], row["voucher_tax"], tax_rate)
+        possible = tuple(x for x in own if x in layouts) or own
+    out = []
+    for level, stated_name, formula, tax_in in (
+            (0, "НЕТО преди удръжки", "БРУТО − лични вноски − данък", "before"),
+            (1, "НЕТО за изплащане", "НЕТО преди удръжки − удръжките", "after")):
+        stated = row["neto_pre"] if level == 0 else row["neto"]
+        due = {x: _net_chain(row, x)[level] for x in possible}
+        if stated is None or None in due.values():
+            continue
+        matched = tuple(x for x in possible if abs(stated - due[x]) <= TOL)
+        if not matched and out:
+            matched = tuple(
+                x for x in possible if abs(stated - round(
+                    due[x] - row["neto_pre"] + _net_chain(row, x)[0], 2)) <= TOL)
+        if matched:
+            possible = matched
+            continue
+        figures = {}
+        for x in possible:
+            figures.setdefault(due[x], formula + (
+                f" − данък ваучери {row['voucher_tax']:.2f}" if x == tax_in else ""))
+        said = " или ".join(f"{f} = {v:.2f}" for v, f in figures.items())
+        if len(figures) > 1:
+            said += (" — кое от двете, зависи от това къде файлът показва данъка върху "
+                     "ваучерите, а от него самия не се вижда")
+        out.append(FN.make_finding(
+            I1_VERTICAL, sheet=sheet, row=row["row"], stated=stated,
+            due=next(iter(figures)) if len(figures) == 1 else None,
+            text=f"{ref}: {stated_name} е {stated:.2f}, а {said}"))
+    return out
+
+
+def stale_cap_finding(sheet, row, year, stated, income, max_insurable, exact, sick_pay):
+    """B4 for a figure that is exactly an earlier period's cap, on a row whose income
+    exceeds it. `income` is what is known to be insurable; `exact` says that nothing more
+    can be, so it is the due figure and not only a floor. At the new cap it is exact
+    either way.
+    """
+    due = min(max_insurable, income)
+    exact = exact or due == max_insurable
+    text = (f"{sheet}!{row}: осигурителен доход {stated:.2f} е точно максималният за "
+            f"предходен период, при доход за осигуряване {'' if exact else 'поне '}"
+            f"{income:.2f}; за {year} г. максималният е {max_insurable:.2f}, дължимо "
+            f"{'' if exact else 'поне '}{due:.2f}")
+    if sick_pay and abs(round(income - sick_pay, 2) - stated) < 0.005:
+        # The same figure with two causes. Which one it is changes what is corrected in
+        # the software, not what is owed.
+        text += (f". Същото число се получава и ако болничните от работодателя "
+                 f"({sick_pay:.2f}) са пропуснати от основата (F9) — дължимото е едно и "
+                 f"също, причината се проверява")
+    return FN.make_finding(B4_ABOVE_MAX_INSURABLE, sheet=sheet, row=row, stated=stated,
+                           due=due if exact else None, basis=FN.cap_basis(year), text=text)
+
+
 def check(path, mapping=None, kid=None, group=None, tzpb=None):
     """(findings, coverage): findings as a list of dicts, coverage as one dict per
     sheet describing how many rows this script actually evaluated against how many
@@ -245,6 +390,7 @@ def check(path, mapping=None, kid=None, group=None, tzpb=None):
 
     flat = R.load_flat(SKILL_DIR)
     employer_no_tzpb = flat.get("employer_no_tzpb_pct")
+    tax_rate = flat.get("tax_rate_pct")
     declared_tzpb = tzpb if tzpb is not None else mapping.tzpb
 
     for s in data["sheets"]:
@@ -264,23 +410,26 @@ def check(path, mapping=None, kid=None, group=None, tzpb=None):
                          composition_rows_evaluated=0,
                          composition_rows_skipped_no_work=0,
                          composition_rows_skipped_at_cap=0,
-                         composition_rows_skipped_no_value=0)
+                         composition_rows_skipped_no_value=0,
+                         stale_cap_check=None)
         coverage.append(sheet_cov)
 
-        min_wage = max_insurable = previous_cap = None
-        other_caps = []
+        year = min_wage = max_insurable = None
+        other_caps, stale_caps = [], []
         if s["period"]:
             year, month = s["period"]
             min_wage = R.for_period(SKILL_DIR, "min_wage_month", year, month)
             max_insurable = R.for_period(SKILL_DIR, "max_insurable", year, month)
             other_caps = R.other_periods_in_year(SKILL_DIR, "max_insurable", year, month)
-            # Last year's final cap, for a year with one regime. Kept apart from
+            # Earlier years' caps, for a year with one regime. Kept apart from
             # other_caps on purpose: that list is enough to raise B4 on a bare match,
             # which is safe for a figure like 2111.64 and is not for 2300.00 - a round
-            # number somebody can simply earn. The composition pass below raises it only
-            # where the row's own accruals exceed it.
-            if not other_caps:
-                previous_cap = R.previous_period(SKILL_DIR, "max_insurable", year, month)
+            # number somebody can simply earn. These are raised only where the row's own
+            # income exceeds them.
+            if max_insurable is not None and not other_caps:
+                stale_caps = [c for c in
+                              R.earlier_periods(SKILL_DIR, "max_insurable", year, month)
+                              if c < max_insurable - TOL]
 
         # B1/B5 only compare against the full МРЗ for a row working full time -
         # чл. 1, ал. 2 НСОРЗ prorates the minimum for contracted part-time work, and
@@ -336,14 +485,35 @@ def check(path, mapping=None, kid=None, group=None, tzpb=None):
             if row_totals:
                 full_month_days = max(row_totals)
 
+        insurable_metas = {c: m for c, m in ((c, known.get(c)) for c in ALWAYS_INSURABLE)
+                           if m is not None and not NOT_AN_AMOUNT.search(m["header"])}
+        if stale_caps:
+            sheet_cov["stale_cap_check"] = (
+                "known" if "основна" in insurable_metas and "осиг. доход" in known
+                else "none")
+        stale_rows = {}         # row -> (known insurable income, sick pay)
+        over_cap = {}           # row -> index of its B4 in `findings`
+
+        def chain_row(r):
+            """What I1 reads of one row."""
+            return dict(
+                row=r, bruto=_num(ws, known.get("бруто"), r),
+                lichni=_num(ws, known.get("лични вноски"), r),
+                danak=_num(ws, known.get("данък"), r),
+                base=_num(ws, known.get("данъчна основа"), r),
+                neto_pre=_num(ws, known.get("нето преди удръжки"), r),
+                neto=_num(ws, known.get("нето"), r),
+                voucher_tax=_num(ws, known.get("данък ваучери"), r) or 0,
+                deductions=sum(_num(ws, known.get(c), r) or 0
+                               for c in DEDUCTION_CONCEPTS))
+
+        layouts = sheet_voucher_layouts(
+            [chain_row(r) for r in range(s["first_row"], last + 1)], tax_rate) \
+            if "данък ваучери" in known else set()
+
         for r in range(s["first_row"], last + 1):
             osnovna = _num(ws, known.get("основна"), r)
             osig = _num(ws, known.get("осиг. доход"), r)
-            bruto = _num(ws, known.get("бруто"), r)
-            danak = _num(ws, known.get("данък"), r)
-            lichni = _num(ws, known.get("лични вноски"), r)
-            neto_pre = _num(ws, known.get("нето преди удръжки"), r)
-            neto = _num(ws, known.get("нето"), r)
             vnoski_rab = _num(ws, known.get("вноски раб-л"), r)
             dni_bolnichen = _num(ws, known.get("дни болничен"), r)
             dni_maichinstvo = _num(ws, known.get("дни майчинство"), r)
@@ -376,34 +546,7 @@ def check(path, mapping=None, kid=None, group=None, tzpb=None):
                     ))
 
             # --- I1: vertical reconciliation ---------------------------------
-            # The final tax on food vouchers (чл. 38, ал. 16 ЗДДФЛ, from 2027) is
-            # withheld from the person but is not the 10% advance tax, and nothing says
-            # on which side of the subtotal a payroll shows it. Either is accepted, once:
-            # a file that takes it before the subtotal must not take it again after.
-            voucher_tax = _num(ws, known.get("данък ваучери"), r) or 0
-            if None not in (bruto, lichni, danak, neto_pre):
-                expected_pre = round(bruto - lichni - danak, 2)
-                if voucher_tax and abs(neto_pre - round(expected_pre - voucher_tax, 2)) <= TOL:
-                    expected_pre = neto_pre
-                    voucher_tax = 0
-                if abs(neto_pre - expected_pre) > TOL:
-                    findings.append(FN.make_finding(
-                        I1_VERTICAL, sheet=s["name"], row=r,
-                        stated=neto_pre, due=expected_pre,
-                        text=f"{ref}: НЕТО преди удръжки е {neto_pre:.2f}, а "
-                             f"БРУТО − лични вноски − данък = {expected_pre:.2f}",
-                    ))
-            if None not in (neto_pre, neto):
-                deductions = sum(_num(ws, known.get(c), r) or 0
-                                 for c in DEDUCTION_CONCEPTS) + voucher_tax
-                expected_neto = round(neto_pre - deductions, 2)
-                if abs(neto - expected_neto) > TOL:
-                    findings.append(FN.make_finding(
-                        I1_VERTICAL, sheet=s["name"], row=r,
-                        stated=neto, due=expected_neto,
-                        text=f"{ref}: НЕТО за изплащане е {neto:.2f}, а "
-                             f"НЕТО преди удръжки − удръжките = {expected_neto:.2f}",
-                    ))
+            findings += vertical_findings(s["name"], chain_row(r), layouts, tax_rate)
 
             # --- I5, narrow: sick pay accrued with zero sick days ------------
             if bolnichni and bolnichni > TOL and dni_bolnichen == 0:
@@ -449,6 +592,7 @@ def check(path, mapping=None, kid=None, group=None, tzpb=None):
             # neighbouring period's threshold instead of this period's own ----------
             if max_insurable is not None and osig is not None:
                 if osig > max_insurable + TOL:
+                    over_cap[r] = len(findings)
                     findings.append(FN.make_finding(
                         B4_ABOVE_MAX_INSURABLE, sheet=s["name"], row=r,
                         stated=osig, due=max_insurable, basis=FN.cap_basis(year),
@@ -464,6 +608,13 @@ def check(path, mapping=None, kid=None, group=None, tzpb=None):
                              f"максималния за друг период, не {max_insurable:.2f} "
                              f"за този",
                     ))
+                elif (sheet_cov["stale_cap_check"] == "known" and osnovna
+                      and osnovna > 0):
+                    income = round(sum(_num(ws, m, r) or 0
+                                       for m in insurable_metas.values()), 2)
+                    if any(abs(osig - c) < 0.005 and income > c + TOL
+                           for c in stale_caps):
+                        stale_rows[r] = (income, bolnichni or 0)
 
             # --- F5: ТЗПБ extracted below the declared rate -------------------
             # Skipped on sick/maternity days: the employer's total there also carries
@@ -525,8 +676,13 @@ def check(path, mapping=None, kid=None, group=None, tzpb=None):
         # elements can only be inferred after every row's own composition is solved
         # once. See the module docstring for the method and its two hard limits
         # (nothing decided at the cap, nothing decided without accruals for work).
-        if all(c in known for c in COMPOSITION_CONCEPTS) and not s["unknown"]:
+        # The first gate is the cap itself: with no maximum insurable income for the
+        # period, „capped“ and „declared too low“ are the same figure.
+        if (all(c in known for c in COMPOSITION_CONCEPTS) and not s["unknown"]
+                and max_insurable is not None):
             sheet_cov["composition_ran"] = True
+            if sheet_cov["stale_cap_check"]:
+                sheet_cov["stale_cap_check"] = "full"
             social_threshold = flat.get("social_expense_threshold_eur")
             rows_data = []
             for r in range(s["first_row"], last + 1):
@@ -548,9 +704,8 @@ def check(path, mapping=None, kid=None, group=None, tzpb=None):
                 if osig_c is None:
                     sheet_cov["composition_rows_skipped_no_value"] += 1
                     continue
-                at_cap = (max_insurable is not None
-                         and any(abs(osig_c - c) < 0.005
-                                 for c in [max_insurable] + other_caps))
+                at_cap = any(abs(osig_c - c) < 0.005
+                             for c in [max_insurable] + other_caps)
                 no_work = work_base <= 0
                 inside_unique = None
                 if not at_cap and not no_work:
@@ -604,38 +759,36 @@ def check(path, mapping=None, kid=None, group=None, tzpb=None):
                                           + allowed_sum, 2)
                 ref = f"{s['name']}!{d['row']}"
 
-                # A cap carried over the year boundary: the declared figure is exactly
-                # last period's cap and the row's income exceeds it. Two ways to know
-                # that. The accruals for work and the sick pay are inside under every
-                # reading, so when they alone exceed it nothing about the file's
-                # practice matters - decided here, before the practice check. When it
-                # takes a contested element to get past the cap, only an established
-                # practice says it is inside - decided below, where the row would
-                # otherwise be called unexplained while the old cap explains it.
-                at_previous_cap = (previous_cap is not None and max_insurable is not None
-                                   and previous_cap < max_insurable - TOL
-                                   and abs(d["insurable"] - previous_cap) < 0.005)
-                always_in = round(d["work_base"] + el["sick_pay"], 2)
+                due_insurable = min(expected_insurable, max_insurable)
 
-                def stale_cap_finding():
-                    due = min(max_insurable, expected_insurable)
-                    # Without an established practice a contested element may belong in
-                    # the base too, so below the cap this is a floor, not the figure.
-                    exact = practice_clear or due == max_insurable
-                    return FN.make_finding(
-                        B4_ABOVE_MAX_INSURABLE, sheet=s["name"], row=d["row"],
-                        stated=d["insurable"], due=due if exact else None,
-                        basis=FN.cap_basis(year),
-                        text=f"{ref}: осигурителен доход {d['insurable']:.2f} е точно "
-                             f"максималният за предходния период, при доход за "
-                             f"осигуряване {expected_insurable:.2f}; за {year} г. "
-                             f"максималният е {max_insurable:.2f}, дължимо "
-                             f"{'' if exact else 'поне '}{due:.2f}",
-                    )
+                # A cap carried over the year boundary. Two ways to know the row's income
+                # exceeds it. What is insurable under every reading alone does - decided
+                # in the first pass, nothing about the file's practice matters, and what
+                # this pass adds is the exact due figure. Or it takes a contested element
+                # to get past the cap: then only an established practice says it is
+                # inside, decided below, where the row would otherwise be called
+                # unexplained while the old cap explains it.
+                def stale_cap():
+                    return stale_cap_finding(
+                        s["name"], d["row"], year, d["insurable"], expected_insurable,
+                        max_insurable, practice_clear, el["sick_pay"])
 
-                if at_previous_cap and always_in > previous_cap + TOL:
-                    findings.append(stale_cap_finding())
+                if d["row"] in stale_rows:
+                    findings.append(stale_cap())
                     continue
+
+                # Declared over the cap, on a row whose own income does not reach it: B4
+                # named the cap as the due figure before the composition was known.
+                over = d["row"] in over_cap
+                if over and practice_clear and due_insurable < max_insurable - TOL:
+                    findings[over_cap[d["row"]]] = FN.make_finding(
+                        B4_ABOVE_MAX_INSURABLE, sheet=s["name"], row=d["row"],
+                        stated=d["insurable"], due=due_insurable,
+                        basis=FN.cap_basis(year),
+                        text=f"{ref}: осигурителен доход {d['insurable']:.2f} над "
+                             f"максималния {max_insurable:.2f} за периода, а по "
+                             f"съставките на реда е {due_insurable:.2f}",
+                    )
 
                 if practice_clear and abs(d["insurable"] - expected_insurable) > TOL:
                     added = [k for k, v in el.items()
@@ -661,16 +814,19 @@ def check(path, mapping=None, kid=None, group=None, tzpb=None):
                                  f"осигурителния доход, докато другите редове го "
                                  f"включват",
                         ))
-                    elif at_previous_cap and expected_insurable > previous_cap + TOL:
-                        findings.append(stale_cap_finding())
-                    else:
+                    elif any(abs(d["insurable"] - c) < 0.005
+                             and expected_insurable > c + TOL for c in stale_caps):
+                        findings.append(stale_cap())
+                    elif not over:          # B4 already carries this row's due figure
                         findings.append(FN.make_finding(
                             F1_INSURABLE_UNEXPLAINED, sheet=s["name"], row=d["row"],
-                            stated=d["insurable"], due=expected_insurable,
+                            stated=d["insurable"], due=due_insurable,
                             text=f"{ref}: осигурителният доход {d['insurable']:.2f} "
                                  f"не съвпада с работната база {d['work_base']:.2f} "
                                  f"плюс допустимото по практиката на файла "
-                                 f"({expected_insurable:.2f})",
+                                 f"({expected_insurable:.2f})"
+                                 + (f", ограничено до максималния {max_insurable:.2f}"
+                                    if due_insurable < expected_insurable else ""),
                         ))
                 elif el["sick_pay"] or el["comp_224"]:
                     wrong_side = _statutory_misplacements(d["work_base"],
@@ -694,8 +850,16 @@ def check(path, mapping=None, kid=None, group=None, tzpb=None):
                                  f"него",
                         ))
         else:
+            for r, (income, sick) in stale_rows.items():
+                findings.append(stale_cap_finding(
+                    s["name"], r, year, _num(ws, known.get("осиг. доход"), r), income,
+                    max_insurable, False, sick))
             missing = [c for c in COMPOSITION_CONCEPTS if c not in known]
             reasons = []
+            if max_insurable is None:
+                reasons.append("няма максимален осигурителен доход за периода в "
+                               "references/stavki/ — ред на тавана не се различава от "
+                               "занижен")
             if missing:
                 reasons.append("липсващи понятия: " + ", ".join(missing))
             if s["unknown"]:
@@ -736,9 +900,15 @@ def coverage_report(coverage):
             continue
         L.append(f"- редове с данни: {c['rows_total']}")
         if not c["composition_ran"]:
-            L.append(f"- съставът на осигурителния доход (F1/F9/F10, и таван от "
-                     f"предходната година по B4) не е проверен "
+            L.append(f"- съставът на осигурителния доход (F1/F9/F10) не е проверен "
                      f"за целия лист — {c['composition_gate_reason']}")
+            if c["stale_cap_check"] == "known":
+                L.append("- таван, останал от предходна година (B4): сравнен само с "
+                         "разпознатите начисления — доход в неразпозната колона може да "
+                         "крие още такива редове")
+            elif c["stale_cap_check"] == "none":
+                L.append("- таван, останал от предходна година (B4): не е проверен — "
+                         "няма колона с начисленията, срещу които да се сравни")
             continue
         evaluated = c["composition_rows_evaluated"]
         skipped_no_work = c["composition_rows_skipped_no_work"]

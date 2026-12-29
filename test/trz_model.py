@@ -102,7 +102,7 @@ EMPLOYER = {                  # the employer's shares of the same funds
 EMPLOYER_SOCIAL = r2(sum(EMPLOYER.values()))    # 10.92, excluding the accident rate
 EMPLOYER_UPF = 2.80
 EMPLOYER_HEALTH = 4.80
-TZPB_RANGE = (0.40, 1.10)                 # чл. 6, ал. 1, т. 5 КСО; exact % per КИД in the
+TZPB_RANGE = (0.40, 1.10)                 # чл. 6, ал. 1, т. 7 КСО; exact % per КИД in the
                                           # ЗБДОО annexes. structural_test refuses a
                                           # fixture whose accident rate is outside it.
 
@@ -591,7 +591,7 @@ SCENARIOS = {
     "F7_relief_not_applied":      ("F7", "a withheld personal contribution reduces no taxable base"),
     "F7_relief_combined_limit":   ("F7", "both relief groups capped against one shared 10% limit"),
     "F5_tzpb_below_due":          ("F5", "employer contributions carry an accident rate below the applicable one"),
-    "B4_cap_from_wrong_period":   ("B4", "maximum insurable income taken from the other half-year"),
+    "B4_cap_from_wrong_period":   ("B4", "maximum insurable income taken from another period"),
     "C2_seniority_on_gross":      ("C2", "length-of-service supplement computed on a wider base"),
     "E3_leave_without_seniority": ("E3", "paid leave computed without the supplement"),
     "F1_compensation_in_insurable": ("F1", "the чл. 224 КТ compensation inside the insurable income"),

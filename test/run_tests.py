@@ -63,6 +63,7 @@ which write to test/tmp itself and leave the files there.
 """
 import argparse
 import collections
+import datetime
 import os
 import shutil
 import subprocess
@@ -199,6 +200,12 @@ def selftest_model():
         caps = sorted(M.caps_in_play(M.REGIMES[regime_id]))
         if caps != sorted(M.REGIMES[i]["max_insurable"] for i in want):
             raise AssertionError(f"caps_in_play({regime_id!r}) = {caps}")
+    # "The last regime" is read off the order the table is written in, so a year inserted
+    # in the wrong place would quietly change where a stale cap comes from.
+    starts = [datetime.date(v["year"], int(v["period"][3:5]), int(v["period"][:2]))
+              for v in M.REGIMES.values()]
+    if starts != sorted(starts) or len(set(starts)) != len(starts):
+        raise AssertionError(f"REGIMES must be written in date order, got {starts}")
     if M.regime_for(max(M.RATES_KNOWN_YEARS) + 1, 1) is not None:
         raise AssertionError("a year after the last regime must have none")
     if M.relief_for(-100.0, 50.0, 0.0) != 0.0:
@@ -222,7 +229,7 @@ def selftest_model():
     if got != set():
         raise AssertionError(f"a figure two placements explain must stay silent, "
                              f"got {got}")
-    return 27 + 2 + 4 + 7
+    return 27 + 2 + 4 + 1 + 7
 
 
 def suite_structural(start, count, quiet=True, year=2026):
