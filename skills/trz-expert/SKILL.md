@@ -8,7 +8,7 @@ compatibility: Needs Python 3.10+ with openpyxl and PyYAML for scripts/ (preflig
   инсталиране" below, not duplicated here.
 metadata:
   jurisdiction: BG
-  rates_verified: '2026-09-01'
+  rates_verified: '2026-12-29'
   language: bg
 ---
 

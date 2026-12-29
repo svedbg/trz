@@ -51,11 +51,13 @@ BASIS = {
     "K5_total_not_sum": ARITHMETIC,
     "K6_unrounded_accrual": ARITHMETIC,
     # B - minimum/maximum thresholds, statutory.
-    "B1_below_minimum_wage": "чл. 244, т. 1 КТ",
-    "B5_insurable_below_minimum_wage": "чл. 244, т. 1 КТ",
-    "B4_cap_from_wrong_period": "чл. 9 ЗБДОО за 2026 г",
+    "B1_below_minimum_wage": "чл. 244, ал. 1, т. 1 КТ",
+    "B5_insurable_below_minimum_wage": "чл. 244, ал. 1, т. 1 КТ",
+    # The budget act is a different act every year, so this entry names the article only.
+    # A caller that knows the payroll's year cites the year's own act - see cap_basis().
+    "B4_cap_from_wrong_period": "чл. 9 ЗБДОО",
     # F - insurable-income composition and the accident-insurance rate.
-    "F5_tzpb_below_due": "приложения № 2 и № 2А към ЗБДОО",
+    "F5_tzpb_below_due": "приложенията към чл. 14 ЗБДОО",
     "F1_insurable_unexplained": "чл. 3, ал. 1 НЕВДПОВ; чл. 6, ал. 2 КСО",
     "F1_compensation_in_insurable": "чл. 1, ал. 8, т. 7 НЕВДПОВ",
     "F9_sick_pay_out_of_insurable": "чл. 3, ал. 1 НЕВДПОВ",
@@ -63,6 +65,16 @@ BASIS = {
     "F10_excess_asymmetry": ARITHMETIC,
     "F10_practice_not_establishable": ARITHMETIC,
 }
+
+
+def cap_basis(year):
+    """The citation for a maximum-insurable-income finding in a payroll of `year`.
+
+    A 2027 payroll measured against "чл. 9 ЗБДОО за 2026 г." cites an act that does not
+    govern it - the same wrong-period mistake the finding is about, made in its own
+    basis field.
+    """
+    return f"{BASIS['B4_cap_from_wrong_period']} за {year} г."
 
 
 def make_finding(id, text, *, sheet=None, row=None, ref=None, person=None,

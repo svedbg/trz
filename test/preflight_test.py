@@ -98,6 +98,17 @@ def main():
         check(P.classify("Вноски работодател ДОО+ТЗПБ")
               != P.classify("Вноски работодател общо"),
               "one employer fund's contribution is not the employer total")
+        # From 2027 a payroll can carry a second withheld tax, on food vouchers. Read as
+        # „данък“ it made every such sheet name the tax twice - DUPLICATE_CONCEPT,
+        # blocking - and the audit stopped on a correct file.
+        for header in ("Данък ваучери", "Данък ваучери 7%", "ДДФЛ ваучери",
+                       "Окончателен данък ваучери"):
+            check(P.classify(header) == "данък ваучери",
+                  f"„{header}“ is the voucher tax, not a second income-tax column")
+        for header in ("ДДФЛ", "Данък", "Данък общ доход"):
+            check(P.classify(header) == "данък", f"„{header}“ is still the income tax")
+        check(P.classify("Данъчно облекчение за деца") == "облекчение деца",
+              "the monthly child relief is a concept of its own")
         check(P.classify("Извънр. часове (раб. дни)") != "отработени дни",
               "an overtime-hours column is not mistaken for days worked")
         check(P.classify("Отработени часове") != "отработени дни",

@@ -175,7 +175,13 @@ def selftest_model():
     for (y, m), want in {(2026, 1): 21, (2026, 2): 20, (2026, 3): 21, (2026, 4): 20,
                          (2026, 5): 18, (2026, 6): 22, (2026, 7): 23, (2026, 8): 21,
                          (2026, 9): 20, (2026, 10): 22, (2026, 11): 21, (2026, 12): 20,
-                         (2027, 5): 17,
+                         # 2027, by hand the same way. 1 May is a Saturday and 3 May is
+                         # Easter Monday, so its day off moves to the 4th; 25 and 26
+                         # December are the weekend and move to the 27th and 28th.
+                         # Sum 249 again.
+                         (2027, 1): 20, (2027, 2): 20, (2027, 3): 22, (2027, 4): 21,
+                         (2027, 5): 17, (2027, 6): 22, (2027, 7): 22, (2027, 8): 22,
+                         (2027, 9): 20, (2027, 10): 21, (2027, 11): 22, (2027, 12): 20,
                          (2028, 12): 18, (2033, 12): 19, (2034, 12): 18}.items():
         got = M.working_days(y, m)
         if got != want:
@@ -183,6 +189,18 @@ def selftest_model():
     if M.regime_for(2025, 6) is not None:
         raise AssertionError("regime_for(2025, ...) must be None - the model has no "
                              "2025 thresholds and must not borrow 2026's")
+    # Where a wrong cap comes from: the other half of a split year, the last regime of
+    # the year before when the year has one. And no fixture of 2026 may see 2027's cap.
+    for regime_id, want in (("H1", "H2"), ("H2", "H1"), ("Y2027", "H2")):
+        if M.other_regime_id(regime_id) != want:
+            raise AssertionError(f"other_regime_id({regime_id!r}) must be {want!r}")
+    for regime_id, want in (("H1", {"H1", "H2"}), ("H2", {"H1", "H2"}),
+                            ("Y2027", {"H2", "Y2027"})):
+        caps = sorted(M.caps_in_play(M.REGIMES[regime_id]))
+        if caps != sorted(M.REGIMES[i]["max_insurable"] for i in want):
+            raise AssertionError(f"caps_in_play({regime_id!r}) = {caps}")
+    if M.regime_for(max(M.RATES_KNOWN_YEARS) + 1, 1) is not None:
+        raise AssertionError("a year after the last regime must have none")
     if M.relief_for(-100.0, 50.0, 0.0) != 0.0:
         raise AssertionError("relief_for on a negative base must be 0.0, not negative")
     # The statutory-placement hatch, pinned directly: the generator cannot produce the
@@ -204,13 +222,13 @@ def selftest_model():
     if got != set():
         raise AssertionError(f"a figure two placements explain must stay silent, "
                              f"got {got}")
-    return 16 + 2 + 4
+    return 27 + 2 + 4 + 7
 
 
-def suite_structural(start, count, quiet=True):
+def suite_structural(start, count, quiet=True, year=2026):
     print()
     print("=" * 78)
-    print(f"SUITE 2 - generated payrolls, seeds {start}..{start + count - 1}")
+    print(f"SUITE 2 - generated payrolls for {year}, seeds {start}..{start + count - 1}")
     print("=" * 78)
     try:
         cases = selftest_model()
@@ -233,7 +251,7 @@ def suite_structural(start, count, quiet=True):
         # An exception is this seed's failure, not the run's end: later seeds and
         # suites still run, and RESULT is still printed.
         try:
-            xlsx, manifest_path, man = G.generate(seed)
+            xlsx, manifest_path, man = G.generate(seed, year=year)
             for _, _, ident in man["expected"]:
                 coverage[ident] += 1
             months[man["month"]] += 1
@@ -412,7 +430,11 @@ if __name__ == "__main__":
         ok0 = _guarded("suite 0", suite_rates)
         print()
         ok1 = _guarded("suite 1", suite_static)
-        ok2 = _guarded("suite 2", suite_structural, a.start, a.seeds, quiet=not a.verbose)
+        # Once per year the model has rates for: a regime nobody generates a payroll
+        # under is a row in a table, not a tested year.
+        ok2 = all([_guarded(f"suite 2, {year}", suite_structural, a.start, a.seeds,
+                            quiet=not a.verbose, year=year)
+                   for year in sorted(M.RATES_KNOWN_YEARS)])
         ok3 = _guarded("suite 3", suite_pair, a.start, a.seeds, quiet=not a.verbose)
         ok4 = _guarded("suite 4", suite_formula, a.start, a.seeds, quiet=not a.verbose)
     finally:

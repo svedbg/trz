@@ -145,7 +145,7 @@ for r in rows:
     due_min = r2(MIN_WAGE * part_time * days_worked / WORK_DAYS)
     if base_pay + 1e-9 < due_min - TOL:
         report("нарушение", r, name, "B1 base pay below the minimum wage",
-               "чл. 244, т. 1 КТ; ПМС № 243 от 13.11.2025",
+               "чл. 244, ал. 1, т. 1 КТ; ПМС № 243 от 13.11.2025",
                base_pay, due_min,
                "Top up to the minimum wage and sign an annex to the contract.")
 

@@ -2,7 +2,7 @@
 
 [![tests](https://github.com/svedbg/trz/actions/workflows/tests.yml/badge.svg)](https://github.com/svedbg/trz/actions/workflows/tests.yml)
 [![licence: MIT + CC BY 4.0](https://img.shields.io/badge/licence-MIT%20%2B%20CC--BY--4.0-blue)](#licence)
-[![rates verified](https://img.shields.io/badge/rates%20verified-2026--09--01-green)](skills/trz-expert/references/stavki.md)
+[![rates verified](https://img.shields.io/badge/rates%20verified-2026--12--29-green)](skills/trz-expert/references/stavki.md)
 
 An agent skill for [Claude Code](https://claude.com/claude-code),
 [GitHub Copilot](https://github.com/features/copilot),
@@ -17,9 +17,10 @@ it checks the numbers against the Labour Code (КТ), the Social Security Code (
 Personal Income Taxes Act (ЗДДФЛ) and the Ordinance on the Structure and Organisation of Wages
 (НСОРЗ).
 
-**Read this first:** the rates shipped here are current as of **1 September 2026**. The minimum
-wage, the social-security thresholds and the contribution rates change every year — and in
-2025 and 2026 they changed *mid-year*, because both budgets were adopted late. Check
+**Read this first:** the rates shipped here are current as of **29 December 2026**
+and cover 2025, 2026 and 2027. The minimum wage, the social-security thresholds and the
+contribution rates change every year — and in 2025 and 2026 they changed *mid-year*, because
+both budgets were adopted late; 2027 starts with one set for the whole year. Check
 [`skills/trz-expert/references/stavki.md`](skills/trz-expert/references/stavki.md) before
 trusting any figure.
 
@@ -192,7 +193,7 @@ regime, the occupational-accident insurance rate (ТЗПБ) and which defects ar
 twenty-eight scenarios drawn from real audits: the sick-pay compensation sitting in the
 social-security base and outside the tax base at the same time, an amount typed into a day
 column, a control column that reads zero while money is missing, a total typed by hand, the
-cost of labour computed from net after deductions, the cap from the wrong half of the year, a
+cost of labour computed from net after deductions, the cap from a period that has ended, a
 benefit in one base but not the other. Catalogue: [`test/scenarios.md`](test/scenarios.md).
 
 **Suite 3 — two months in one file.** July and August 2026 on two sheets with one roster,
@@ -238,9 +239,10 @@ A run passes only when **every** injected defect is found and **no** finding is 
 beyond them. False positives fail the suite exactly like misses: a skill that sees
 violations everywhere is as useless as one that sees none.
 
-Current state, the three generated suites at 3000 seeds: 29 550 injected defects in
+Current state, the three generated suites at 3000 seeds: 59 072 injected defects in
 suite 2, 6 855 in suite 3 and 8 994 in suite 4, every one of them found, zero false
-positives.
+positives. Suite 2 runs once per year the rates cover: 29 550 of its defects sit in 2026
+payrolls and 29 522 in 2027 ones.
 Randomisation earned its keep — it exposed three bugs in the checks themselves, including
 one where five separately rounded contributions drift up to 0.03 from 13.78% of the base and
 a two-cent tolerance produces a phantom violation every few hundred rows. A static fixture
@@ -337,13 +339,13 @@ Details and the keyword sets: [`test/scenarios.md`](test/scenarios.md).
 
 Three things, and the skill will tell you when it needs them rather than guessing.
 
-**Minimum insurance thresholds (МОД) by economic activity.** Annex 1 / 1A to the State Social
-Security Budget Act (ЗБДОО), several hundred rows keyed by economic-activity code (КИД, the
-Bulgarian NACE) and qualification group, changing annually. Copy the row for your КИД when you
-need it. There is a blank table waiting for it.
+**Minimum insurance thresholds (МОД) by economic activity.** Annex 1 / 1A (for 2027 only
+Annex 1) to the State Social Security Budget Act (ЗБДОО), several hundred rows keyed by
+economic-activity code (КИД, the Bulgarian NACE) and qualification group, changing annually.
+Copy the row for your КИД when you need it. There is a blank table waiting for it.
 
-**The occupational-accident insurance rate (ТЗПБ) for your КИД** (Annexes 2 / 2A). The range
-0.4–1.1% is verified; which end you sit on is not. The skill derives the percentage the
+**The occupational-accident insurance rate (ТЗПБ) for your КИД** (Annexes 2 / 2A; for
+2027 only Annex 2). The range 0.4–1.1% is verified; which end you sit on is not. The skill derives the percentage the
 payroll actually applied and asks you to confirm it, because at a few hundred thousand of
 insurable income every tenth of a point is real money — this is routinely the largest
 unverified number in an audit.
@@ -372,7 +374,8 @@ exactly 13.78% — which is the control the skill checks against.
 Since 30 August 2026 the figures also have an official footing, though not the one that
 would close the gap: НОИ publishes 11.02/8.78 and 8.22/6.58 verbatim in its 1 August 2026
 guidance — but for a *different* group, the civil servants, judges and prosecutors being
-aligned from 1 January 2027. It confirms these are the values the institution applies. It
+aligned from 1 January 2027, whose split the statute itself now spells out (чл. 6, ал. 5а
+КСО). It confirms these are the values the institution applies. It
 is still not a provision about employees under an employment contract, so the reference
 keeps the caveat: what is missing is the citation, not the number.
 

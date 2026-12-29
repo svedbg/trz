@@ -13,8 +13,8 @@ Two kinds of lookup:
 
 * **Period-scoped** (`for_period`): a table row states a date range and a value: the
   minimum wage table gives one row per calendar year, the insurable-income tables one
-  row per half-year (2025 and 2026 both split their year in two because each year's
-  budget was adopted late). The date ranges are read from the table itself, not
+  row per regime - two in 2025 and in 2026, because each of those budgets was adopted
+  late, and one for the whole of 2027. The date ranges are read from the table itself, not
   assumed, so a payroll from a year this file has never seen returns None instead of
   reusing the nearest row - the same refusal `tools/preflight.py`'s `regime_boundaries()`
   already relies on callers to handle.
@@ -63,11 +63,13 @@ def _parse(s):
 # against any specific year, so a new row for a later period is read the same way an
 # existing one is:
 #   - the МРЗ table's value column reads "1213 лв. / **620.20 EUR**" - EUR is second
-#     and bold, right after the date range;
+#     and bold, right after the date range - and "**660.00 EUR**" alone from 2027 on,
+#     when the decree no longer states a leva figure. Bold is what tells this row from
+#     an insurable-income one for the same dates, whose second column is plain;
 #   - the insurable-income tables read "550.66 EUR | **2111.64 EUR**" - the maximum is
 #     bold and in the third column, the self-employed minimum plain in the second.
 PERIOD_PATTERNS = {
-    "min_wage_month": rf"{_RANGE}\s*[\d.,]+\s*лв\.\s*/\s*\*\*([\d.]+) EUR\*\*",
+    "min_wage_month": rf"{_RANGE}\s*(?:[\d.,]+\s*лв\.\s*/\s*)?\*\*([\d.]+) EUR\*\*",
     "max_insurable":  rf"{_RANGE}\s*[\d.]+\s*EUR\s*\|\s*\*\*([\d.]+) EUR\*\*",
 }
 
@@ -89,7 +91,7 @@ FLAT_PATTERNS = {
                                 r"\*\*([\d.]+) – [\d.]+%\*\*",
     "tzpb_max_pct":             r"\| Трудова злополука и професионална болест \| "
                                 r"\*\*[\d.]+ – ([\d.]+)%\*\*",
-    "social_expense_threshold_eur": r"Същият праг \*\*в евро за 2026 г\.\*\* \| "
+    "social_expense_threshold_eur": r"Същият праг \*\*в евро от 01\.01\.2026\*\* \| "
                                 r"\*\*([\d.]+) EUR\*\*",
 }
 
@@ -131,6 +133,33 @@ def other_periods_in_year(skill_dir, name, year, month):
         if (start.year == year or end.year == year) and not (start <= target <= end):
             out.append(float(m.group(3).replace(",", ".")))
     return out
+
+
+def previous_period(skill_dir, name, year, month):
+    """The value of `name` from the row that ends the day before the row covering
+    (year, month) begins, or None when either row is missing or ambiguous.
+
+    other_periods_in_year() answers the same question inside one calendar year. This one
+    crosses the year boundary, which is where a year with a single regime (2027) needs
+    it: its January payroll is December's file copied forward, and the stale figure in it
+    belongs to last year. The two rows must touch - a gap between them means the
+    reference is missing a regime, and the row before the gap is not "the previous one".
+    """
+    text = _read_all(skill_dir)
+    target = dt.date(year, month, 1)
+    rows = []
+    for m in re.finditer(PERIOD_PATTERNS[name], text):
+        try:
+            start, end = _parse(m.group(1)), _parse(m.group(2))
+        except ValueError:
+            continue
+        rows.append((start, end, float(m.group(3).replace(",", "."))))
+    starts = {s for s, e, _ in rows if s <= target <= e}
+    if len(starts) != 1:
+        return None
+    day_before = starts.pop() - dt.timedelta(days=1)
+    values = {v for _, e, v in rows if e == day_before}
+    return values.pop() if len(values) == 1 else None
 
 
 def for_period(skill_dir, name, year, month):

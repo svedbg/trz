@@ -125,6 +125,13 @@ CONCEPTS = {
                                "доход за осигуряване"]),
     "данъчна основа": (True,  ["данъчна основа", "основа за данък",
                                "облагаема основа"]),
+    # From 2027 (чл. 38, ал. 16 and чл. 65, ал. 18 ЗДДФЛ): a final tax the employer
+    # withholds on food vouchers, separate from the 10% advance tax. Listed BEFORE
+    # „данък“ because the substring pass takes the first concept that matches: otherwise
+    # „Данък ваучери“ reads as a second „данък“ column and DUPLICATE_CONCEPT stops the
+    # whole file.
+    "данък ваучери":  (False, ["данък ваучери", "данък върху ваучери", "ддфл ваучери",
+                               "окончателен данък ваучери", "данък ваучери за храна"]),
     "данък":          (True,  ["ддфл", "данък", "данък общ доход", "дод"]),
     "лични вноски":   (True,  ["лични вноски общо", "лични осигуровки",
                                "осигуровки лице", "лични вноски"]),
@@ -172,6 +179,11 @@ CONCEPTS = {
     "удръжка карта":  (False, ["удръжка карта (лична част)"]),
     "карта работодател": (False, ["карта (за сметка на работодателя)"]),
     "доброволно здравно осиг. премия": (False, ["доброволно здравно осигуряване (премия)"]),
+    # чл. 22г1 ЗДДФЛ from 2027, § 3 ПЗР ЗДБРБ in 2026: the child relief taken monthly
+    # through the employer. No script computes with it - F7 is the model's check - but a
+    # sheet that shows it must not lose the insurable-income pass over an "unknown" column.
+    "облекчение деца": (False, ["облекчение деца", "облекчение за деца",
+                               "данъчно облекчение деца", "данъчно облекчение за деца"]),
     # B1/B5 (2.18.0): the minimum wage is proportional to contracted time (chl 1 ал.2
     # НСОРЗ), and a part-time row compared against the full МРЗ is a false positive
     # audit.py's own suite-1 fixture caught directly - Стефка Ангелова, 4 hours a day,

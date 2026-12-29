@@ -55,6 +55,8 @@ sys.path.insert(0, os.path.join(ROOT, "skills", "trz-expert", "scripts"))
 import audit as A                                              # noqa: E402
 import generate_wide as GW                                      # noqa: E402
 import preflight as PF                                         # noqa: E402
+import trz_model as M                                          # noqa: E402
+from findings import grounded                                  # noqa: E402
 
 STATIC_FIXTURE = os.path.join(HERE, "vedomost_05_2026.xlsx")
 
@@ -92,7 +94,7 @@ NO_FALSE_POSITIVE_IDS = ("F10_in_kind_asymmetry", "F10_excess_asymmetry")
 PARTIAL_RECALL_IDS = ("K2_amount_in_day_column",)
 
 
-def run_wide(seeds):
+def run_wide(seeds, year=2026):
     mapping = _wide_mapping()
     counts = {i: dict(tp=0, fn=0, fp=0) for i in FILE_LEVEL_IDS}
     row_counts = {i: dict(injected=0, found=0) for i in ROW_LEVEL_IDS}
@@ -101,7 +103,7 @@ def run_wide(seeds):
     mismatches = []
     for seed in range(1, seeds + 1):
         try:
-            path, _, man = GW.generate(seed, None, 2026)
+            path, _, man = GW.generate(seed, None, year)
             findings, coverage = A.check(path, mapping=mapping, tzpb=man["tzpb_due"])
         except Exception as exc:                              # noqa: BLE001
             mismatches.append(f"seed {seed}: exception {exc!r}")
@@ -299,10 +301,10 @@ ROWS = [
 HEADER_ROW = 1
 
 
-def build(path, mutate=None):
+def build(path, mutate=None, title="06.2026"):
     wb = openpyxl.Workbook()
     ws = wb.active
-    ws.title = "06.2026"
+    ws.title = title
     for c, h in enumerate(HEADERS, start=1):
         ws.cell(HEADER_ROW, c, h)
     for i, row in enumerate(ROWS):
@@ -569,6 +571,124 @@ def run_hand_built(tmpdir):
         print(f"ok   {label:32s} -> {got or 'nothing'}")
 
 
+# ------------------------------------------------------------- January 2027
+# A sheet of its own, because everything here is about what changes on 1 January 2027 and
+# the 06.2026 fixture above cannot show it. The rates are read, never typed: the shapes
+# are built from what scripts/rates.py returns for the two periods.
+def _y2027_row(name, gross, insurable, voucher_tax=0.0, tax_before_net=False,
+               child_relief=0.0, card=0.0):
+    """One person working the whole month on a plain salary, every figure following.
+
+    `card` is a benefit in kind shown beside the pay and never part of БРУТО; whether it
+    is inside `insurable` is the caller's to decide."""
+    personal = round(insurable * 0.1378, 2)
+    base = round(max(0.0, gross - personal - child_relief), 2)
+    tax = round(base * 0.10, 2)
+    net_pre = round(gross - personal - tax - (voucher_tax if tax_before_net else 0), 2)
+    net = round(net_pre - (0 if tax_before_net else voucher_tax), 2)
+    row = dict(zip(HEADERS, [name, 20, gross, gross, insurable, base, tax, personal,
+                             net_pre, net] + [0] * (len(HEADERS) - 10)))
+    return dict(row, **{"Данък ваучери": voucher_tax, "Облекчение за деца": child_relief,
+                        "Карта (за сметка на работодателя)": card})
+
+
+def _y2027_book(path, rows, title="01.2027"):
+    headers = HEADERS + ["Данък ваучери", "Облекчение за деца"]
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = title
+    for c, h in enumerate(headers, start=1):
+        ws.cell(1, c, h)
+        for i, row in enumerate(rows, start=2):
+            ws.cell(i, c, row[h])
+    wb.save(path)
+    return path
+
+
+def run_2027(tmpdir):
+    old = A.R.for_period(A.SKILL_DIR, "max_insurable", 2026, 12)
+    new = A.R.for_period(A.SKILL_DIR, "max_insurable", 2027, 1)
+    old_wage = A.R.for_period(A.SKILL_DIR, "min_wage_month", 2026, 12)
+    new_wage = A.R.for_period(A.SKILL_DIR, "min_wage_month", 2027, 1)
+    plain = _y2027_row("Лице 1", 1500.00, 1500.00)
+    cases = [
+        ("a clean January", [plain, _y2027_row("Лице 2", new + 600, new)], {}),
+        # December's file copied forward: accruals over the old cap, declared at it.
+        ("December's cap carried over", [plain, _y2027_row("Лице 2", new + 600, old)],
+         {A.B4_ABOVE_MAX_INSURABLE: (old, new)}),
+        # Between the two caps the due figure is the accruals, not the new cap.
+        ("the old cap, accruals between the two",
+         [plain, _y2027_row("Лице 2", old + 50, old)],
+         {A.B4_ABOVE_MAX_INSURABLE: (old, old + 50)}),
+        # Past the old cap only once the card is counted, in a file whose other rows
+        # count it: the old cap explains the figure, so it is not "unexplained".
+        ("the old cap, exceeded only with the card in",
+         [_y2027_row(f"Лице {i}", 1500.00 + i, 1550.00 + i, card=50.00)
+          for i in (1, 2, 3)] + [_y2027_row("Лице 4", old - 20, old, card=50.00)],
+         {A.B4_ABOVE_MAX_INSURABLE: (old, old + 30)}),
+        # The same row where no other row shows a practice: silent on the cap, and the
+        # existing "cannot be established" note says why.
+        ("the same row with no practice to read",
+         [plain, _y2027_row("Лице 2", old - 20, old, card=50.00)],
+         {A.F10_PRACTICE_NOT_ESTABLISHABLE: (None, None)}),
+        # Over the old cap on pay alone, no practice for the card: the finding stands,
+        # the due figure is only a floor and is not stated as one.
+        ("the old cap with the card's practice unknown",
+         [plain, _y2027_row("Лице 2", old + 50, old, card=20.00)],
+         {A.B4_ABOVE_MAX_INSURABLE: (old, None),
+          A.F10_PRACTICE_NOT_ESTABLISHABLE: (None, None)}),
+        # The same figure as a salary somebody simply earns - not a stale cap.
+        ("a salary equal to the old cap", [plain, _y2027_row("Лице 2", old, old)], {}),
+        # Last year's minimum wage: both floors, and nothing about a cap.
+        ("December's minimum wage carried over",
+         [plain, _y2027_row("Лице 2", old_wage, old_wage)],
+         {A.B1_BELOW_MIN_WAGE: (old_wage, new_wage),
+          A.B5_INSURABLE_BELOW_MIN_WAGE: (old_wage, new_wage)}),
+        ("voucher tax withheld after the subtotal",
+         [plain, _y2027_row("Лице 2", 1600.00, 1600.00, voucher_tax=3.34)], {}),
+        ("voucher tax withheld before the subtotal",
+         [plain, _y2027_row("Лице 2", 1600.00, 1600.00, voucher_tax=3.34,
+                            tax_before_net=True)], {}),
+        ("child relief in the monthly base",
+         [plain, _y2027_row("Лице 2", 1600.00, 1600.00, child_relief=100.00)], {}),
+    ]
+    # Shown in its own column and never withheld: the net is short of nothing on paper
+    # and the chain does not close.
+    unwithheld = _y2027_row("Лице 2", 1600.00, 1600.00)
+    unwithheld["Данък ваучери"] = 3.34
+    net = unwithheld["НЕТО за изплащане"]
+    cases.append(("voucher tax shown but not withheld", [plain, unwithheld],
+                  {A.I1_VERTICAL: (net, round(net - 3.34, 2))}))
+    # Withheld twice - before the subtotal and again after it.
+    twice = _y2027_row("Лице 2", 1600.00, 1600.00, voucher_tax=3.34, tax_before_net=True)
+    net = twice["НЕТО за изплащане"]
+    twice["НЕТО за изплащане"] = round(net - 3.34, 2)
+    cases.append(("voucher tax withheld twice", [plain, twice],
+                  {A.I1_VERTICAL: (round(net - 3.34, 2), net)}))
+    for label, rows, expected in cases:
+        path = _y2027_book(os.path.join(tmpdir, "y2027.xlsx"), rows)
+        findings, coverage = A.check(path, kid="62", group="3", tzpb=0.4)
+        got = {f["id"]: (f["stated"], f["due"]) for f in findings}
+        want = {i: tuple(v if v is None else round(v, 2) for v in pair)
+                for i, pair in expected.items()}
+        if len(findings) != len(got) or got != want:
+            fail(f"2027, {label}: expected {want or 'nothing'}, got "
+                 f"{[(f['id'], f['stated'], f['due']) for f in findings] or 'nothing'}")
+            continue
+        if not coverage[0]["composition_ran"]:
+            fail(f"2027, {label}: the composition pass did not run - "
+                 f"{coverage[0]['composition_gate_reason']}")
+            continue
+        # The act cited is the payroll's own year's, and the reference carries it.
+        for f in findings:
+            if f["id"] == A.B4_ABOVE_MAX_INSURABLE and "2027" not in f["basis"]:
+                fail(f"2027, {label}: B4 cites {f['basis']!r}")
+            problem = grounded(f["id"], f["basis"])
+            if problem:
+                fail(f"2027, {label}: {problem}")
+        print(f"ok   2027: {label:42s} -> {sorted(got) or 'nothing'}")
+
+
 def check_day_concepts():
     """audit.py's DAY_CONCEPTS must be real preflight.CONCEPTS keys - a typo here
     would silently drop that concept from K2 forever, with every suite staying
@@ -594,10 +714,13 @@ if __name__ == "__main__":
     import tempfile
     with tempfile.TemporaryDirectory() as tmp:
         run_hand_built(tmp)
+        run_2027(tmp)
     print()
     run_static()
     print()
-    run_wide(a.seeds)
+    for year in sorted(M.RATES_KNOWN_YEARS):
+        print(f"generate_wide.py, payrolls dated {year}")
+        run_wide(a.seeds, year)
 
     print("=" * 78)
     if failures:
