@@ -235,36 +235,36 @@ A false positive fails exactly like a miss.
   „ДДФЛ 10%“ is the other way round: `may_be_income_tax()` is asked of the sheet, after
   every column is read, and only where none of them is the tax and one alone may be. As a
   spelling in `CONCEPTS` it would stop every file that prints it beside a plain „ДДФЛ“.
-  `required_beside_unpaid_leave()` does the same for „Отработени дни (в т.ч. неплатен
-  отпуск)“ and the other required concepts. The nets vote, one row one vote, and two thirds
-  decide: a single row short by the same amount for another reason once made its column
-  the tax and accused every row that was right.
+  The same question is put to a header that names both taxes („ДДФЛ 10% и ваучери 7%“), and
+  `required_beside_unpaid_leave()` puts it for „Отработени дни (в т.ч. неплатен отпуск)“ and
+  the other required concepts. Days that hold the unpaid leave do not say how long anybody
+  worked, so B1/B5 are not compared on that sheet and `min_wage_gate` says so.
+  In `voucher_tax_column()` the nets vote, one row one vote. Two thirds make the column the
+  tax; only a sheet that closes without it on EVERY row makes it something else. Anything
+  between leaves it open and names the rows (`voucher_tax_only_with`): the tax may have been
+  withheld from one person this month and be due from the others next month, and a majority
+  that outvoted that person accused the one row that was right.
   *The stale cap in B4:* `stale_cap_finding()` runs on recognised columns alone, with no
   zero-unknown-columns gate, because a copied December file is exactly the one nobody has
   mapped yet; the price is that below the new cap its due is "at least" until the
   composition pass runs, and `stale_cap_check` in the coverage says which of the two
-  happened. `row_income()` checks the accruals against БРУТО first: „Основна заплата“ is
-  the contract salary in some files, and summed with the leave pay beside it, it accused
-  correct rows. Accruals that are БРУТО to the cent are income; fewer than БРУТО with a
-  rest nothing explains means a finding with no due figure; more than БРУТО means only
-  БРУТО itself is trusted, less everything in it that may owe no contributions, and the row
-  is named in the coverage when that does not pass the old cap. Before that `settled()`
-  asks for a proof, in both directions: the salary for the days worked is БРУТО to the cent
-  (`income_by_days()`, the row is right or its due is exact), or the taxable base and the net
-  were both worked out from the accruals (`paid_on_accruals()`, БРУТО is the wrong cell).
-  Only a match proves; days that do not give БРУТО say nothing, because leave shown as
-  „в т.ч.“ looks the same. Two proofs that disagree are none. *What else on the sheet
-  explains the same figures blocks the finding*: a deduction for absence of either sign, pay
-  in a column nobody has named, and pay in one the mapping ignores - that key leaves a column
-  out of the comparison, not out of БРУТО. `closings()` is the one place that asks; a row
-  whose income passes the old cap only with such an amount goes to `stale_cap_unread` with
-  the column to ask about. The hand-built rows missed combinations of these through four
-  reviews, so `run_known_income()` in `audit_test.py` draws the true income first and writes
-  the columns from it; when a rule here changes, raise its `cases` to 3000 once (the two
-  commits before it accused a correct row in 301 and 452 of those sheets, and it fails on 2
-  today, both chance matches of unrelated amounts). The sentence is built from
-  `due`, never beside it. It compares against income that carries contributions, never the
-  gross - чл. 224 pay sits outside.
+  happened. It compares income that carries contributions, never the gross - чл. 224 pay sits
+  outside - and its sentence is built from `due`, never beside it.
+  **One rule decides which rows it may judge** (`row_income()`): the recognised accruals are
+  БРУТО to the cent, with or without the чл. 224 pay and the benefits, and with at most two
+  payments in columns nobody has named. Such a row is reported or it is right. Every other row
+  at the old cap goes to `stale_cap_unsettled` - or to `stale_cap_unread`, with the columns
+  that decide it - and a person works it out. **Do not add a rule that infers the income of a
+  row that does not close**, however sure it looks. „Основна“ is the contract salary in some
+  files; a deduction, a missing accrual and a payment in no column all move БРУТО the same
+  way. Four rounds of review added such rules - from the days worked, from the tax and the
+  net, from the other rows, from ignored columns - and each next round found correct rows
+  accused and wrong ones passed over by the rules before it. The price is accepted: more rows
+  are named, some of them plainly wrong to a reader (a БРУТО over the old cap by itself).
+  `run_known_income()` in `audit_test.py` draws the true income first and writes the columns
+  from it; when anything here changes, raise its `cases` to 3000 once. It fails on 1 of them
+  today: a deduction of 118.52 beside 118.54 of unread pay, which the figures cannot tell
+  apart. The last commit with the inference in it fails on 197.
   *What a column holds is settled by the figures, not by its name.* The second and
   the third review of these rules each found headers the word lists of the fix before had
   misread, in both directions, and 3000 seeds agreed both times because the generator

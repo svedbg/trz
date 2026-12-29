@@ -41,13 +41,13 @@ What is covered, and why the rest of each group is not:
   from another period. Inside one year a figure equal to the other half's cap is enough.
   Across the year boundary (a January sheet still capped at December's figure) it is
   not, because 2300.00 is also a salary people have: there the row's own accruals must
-  exceed the old cap. An unrecognised column can only add to those accruals, never take
-  away, so the comparison runs on every sheet with an „основна“ column; what needs the
-  composition pass is only the exact due figure below the new cap, and a row that gets
-  past the old one on a contested element. БРУТО keeps the sum honest: „Основна“ is the
-  contract salary in some files, printed beside the prorated pay, and where the accruals
-  add up to more than БРУТО only БРУТО itself is income - see row_income(). It also says
-  whether a „Прослужено време“ is the pay or the years, see amounts_by_gross().
+  exceed the old cap, and they are known to be its income only where they add up to its
+  БРУТО - see row_income(). „Основна“ is the contract salary in some files, a deduction or
+  an unnamed payment moves БРУТО in others, and what a row that does not add up has earned
+  is not worked out here: it is named in the coverage for a manual check. What needs the
+  composition pass is only the exact due figure below the new cap, and a row that gets past
+  the old one on a contested element. БРУТО also says whether a „Прослужено време“ is the
+  pay or the years, see amounts_by_gross().
 * **F5 (ТЗПБ)** - the accident-and-disease rate is rarely stated directly; it is
   extracted algebraically from the employer's total contributions the same way
   `proverki/f.md` describes, and compared against the rate the mapping declares for
@@ -199,11 +199,6 @@ SAYS_AMOUNT = re.compile(r"сума|\bлв|eur|евро|€", re.I)
 SUPPLEMENT_FIRST = re.compile(
     r"(?:(?!прослуж|стаж).)*(?:доплащ|възнагражд|добавк|надбавк|\bвъзн\b"
     r"|\bдоп\b(?!\W*стаж)|\bдтв\b|клас)", re.I)
-# Contributions and the income they are due on are no part of БРУТО, whoever reads them. What
-# the employer pays into a voluntary fund is a benefit, and may be.
-A_CONTRIBUTION = re.compile(
-    r"^(?!.*(?:доброволн|\bдпо\b|\bдзо\b)).*(?:вноск|осигуровк|тзпб|дзпо|\bдоо\b|"
-    r"\bосиг\w*\.? доход)", re.I)
 COUNTS_YEARS = re.compile(r"годин|\bгод\b|\(г\.?\)|месец", re.I)
 
 
@@ -234,6 +229,9 @@ COMPOSITION_CONCEPTS = ("основна", "клас", "бонус", "плате�
 BENEFITS = ("карта работодател", "доброволно здравно осиг. премия")
 CHILD_RELIEF = ("облекчение деца", "облекчение дете с увреждане")
 CONTESTED = ("in_kind", "excess")
+# The rows at an earlier year's cap whose accruals are not shown to be their income: named for
+# a manual check, named with the columns that decide it, and right to the cent with them.
+STALE_CAP_BY_HAND = ("stale_cap_unsettled", "stale_cap_unread", "stale_cap_fits")
 _NAMES = {"in_kind": "доходът в натура", "excess": "превишението над необлагаемия праг",
           "sick_pay": "болничните от работодателя (чл. 40, ал. 5 КСО)",
           "comp_224": "обезщетението по чл. 224 КТ"}
@@ -384,18 +382,18 @@ def voucher_tax_column(candidates, tax_rate):
     """(column, sure) among columns whose header may name the voucher tax or something
     beside it. `candidates` is [(column, the sheet's rows with that column as the tax)].
 
-    The nets answer, each row with one vote. A column most of them close only with is the
-    tax. One that most close without is not, or not one withheld here: (None, True). Where
-    no row shows either, or they are split, the column comes back with False and no figure
-    may be called due over it. One row is not enough against the others: a deduction of the
-    same amount in one of them would accuse every row that is right.
+    The nets answer, each row with one vote. A column two thirds of them close only with is
+    the tax. One that all of them close without is not, or not one withheld here:
+    (None, True). Anything between leaves the column open, with False, and no figure may be
+    called due over it: the one row that closes with it may be the only one the tax was
+    withheld from this month, or one short by the same amount for another reason.
     """
     said = []
     for col, rows in candidates:
         votes = [True if sheet_voucher_layouts([row], tax_rate) else False
                  for row in rows if abs(row["voucher_tax"]) > TOL
                  and (sheet_voucher_layouts([row], tax_rate) or _closes(row, "inside"))]
-        said.append((col, _mostly(votes)))
+        said.append((col, False if votes and not any(votes) else _mostly(votes) or None))
     proven = [col for col, tax in said if tax]
     if len(proven) == 1:
         return proven[0], True
@@ -498,171 +496,55 @@ def vertical_findings(sheet, row, layouts, tax_rate):
     return out, unwithheld
 
 
-def beside_gross(rows):
-    """The columns that are no part of БРУТО: some row closes without them, and none closes
-    only with them. `rows` is [(accruals, may be outside БРУТО, {column: value}, БРУТО)]."""
-    votes = {}
-    for accruals, outside, values, bruto in rows:
-        if bruto is None:
-            continue
-        gaps = [round(bruto - accruals - s, 2) for _, s in _subsets(outside)]
-        without = any(abs(gap) <= TOL for gap in gaps)
-        for col, v in values.items():
-            if v and (without or any(abs(gap - v) <= TOL for gap in gaps)):
-                votes.setdefault(col, []).append(not without)
-    return {col for col, inside in votes.items() if not any(inside)}
+def row_income(accruals, comp_224, benefits, unread, bruto):
+    """(income, added) of a row whose accruals are its income, or None where the sheet does
+    not show that they are.
 
+    They are where БРУТО is their sum to the cent, with or without the чл. 224 pay and the
+    benefits, which a file may count in БРУТО or not, and with at most two of `unread`, the
+    [(header, amount)] of the columns nobody has named: an unmapped night pay is still pay.
+    `added` are those, the most that may be: what they hold may be insurable or not, and a
+    БРУТО that also closes without them, with a card of the same amount, has not said which.
 
-def closings(accruals, outside, unnamed, taken, bruto):
-    """[(off, added)]: the ways the accruals become БРУТО to the cent with columns nobody has
-    named - at most one taken off, a deduction for absence, and at most two added."""
-    gaps = [round(bruto - accruals - s, 2) for _, s in _subsets(outside)]
-    ways = [(0.0, unnamed)] + [(a, unnamed[:i] + unnamed[i + 1:])
-                               for i, a in enumerate(unnamed)] + [(a, unnamed) for a in taken]
-    return [(off, round(sum(c), 2)) for off, others in ways for n in (0, 1, 2)
-            for c in combinations(others, n)
-            if any(abs(gap + off - sum(c)) <= TOL for gap in gaps)]
-
-
-def row_income(accruals, comp_224, benefits, unread, ignored, taken, bruto):
-    """(income, basis, maybe): what the row shows to be insurable under every reading, what
-    that rests on, and how much more may be insurable in columns nobody has named.
-
-    `unread` are the amounts of the unrecognised columns, `ignored` those of the columns the
-    company's mapping leaves aside. It leaves them out of the comparison and not of БРУТО.
-    `taken` are the negative ones of both, as positive figures.
-
-    "accruals": `accruals` is that income. БРУТО is exactly it, with or without the чл. 224
-        pay and the benefits, which a file may count in БРУТО or not, and with at most two
-        amounts the script could not name (`unread`, the positive ones: a deduction for
-        absence would turn a contract salary into one) - an unmapped night pay is still pay.
-    "partial": the accruals fit in БРУТО and something else is there too, or there is no
-        БРУТО. The income is not less than them, if they are accruals at all, less what an
-        unnamed column takes off: a deduction for absence beside an unnamed payment leaves
-        БРУТО above the accruals by the difference of the two.
-    "gross": they do not fit. Either „Основна“ is the contract salary printed beside the
-        prorated pay and the sum means nothing, or БРУТО leaves an accrual out (K1). Both
-        readings leave БРУТО itself, less everything in it that may owe no contributions:
-        that much is income either way.
+    None is not „wrong“ but „look at it by hand“. „Основна“ may be the contract salary, БРУТО
+    may be short of an accrual or of a deduction for absence, or hold a payment that is in no
+    column. Rules that worked out which of these it was - from the days, from the tax and the
+    net, from the other rows - were tried, and every review of them found correct rows accused
+    or wrong ones passed over.
     """
-    income = round(accruals, 2)
     if bruto is None:
-        return income, "partial", 0
-    outside = [("обезщетение чл. 224", comp_224)] + benefits
-    gaps = [round(bruto - income - s, 2) for _, s in _subsets(outside)]
-    for terms in (0, 1, 2):
-        for extra in (round(sum(c), 2) for c in combinations(unread, terms)):
-            if any(abs(gap - extra) <= TOL for gap in gaps):
-                return income, "accruals", extra
-    apart = sum(v for _, v in outside)
-    if income <= round(bruto - comp_224, 2) + TOL:
-        unnamed = unread + ignored
-        # What closes БРУТО is in it. Where nothing does, it may hold all there is room for.
-        closing = closings(income, outside, unnamed, taken, bruto)
-        income = round(income - max([off for off, _ in closing] + [sum(taken)]), 2)
-        fills = [added for _, added in closing]
-        maybe = max(fills) if fills else min(sum(unnamed), max(0, bruto - apart - income))
-        return income, "partial", round(maybe, 2)
-    return round(bruto - apart - sum(unread) - sum(ignored), 2), "gross", 0
-
-
-def pay_by_days(salary, service, rest, worked, norms):
-    """[(pay, norm)]: what the row earned if „Основна“ is the contract salary, every way of
-    rounding a day's rate and of printing the pay for length of service."""
-    out = []
-    for norm in norms:
-        if worked is None or not 0 <= worked < norm:
-            continue
-        for by_rate in (False, True):
-            part = lambda v: round(round(v / norm, 2) * worked, 2) if by_rate else (  # noqa: E731
-                round(v * worked / norm, 2))
-            out += [(round(pay + rest, 2), norm)
-                    for pay in {part(salary) + service, part(salary) + part(service)}]
-    return out
-
-
-def income_by_days(salary, service, rest, worked, norms, outside, unread, bruto):
-    """(income, worked, norm, maybe) where БРУТО shows that „Основна“ is the contract salary:
-    the salary for the days worked, with the row's other accruals (`rest`), is БРУТО to the
-    cent.
-    None where it is not, or where two readings give two incomes.
-
-    `service` is the pay for length of service, printed for the whole month or for the days.
-    `outside` may or may not be in БРУТО, and so may one unread column - one and not two as
-    in row_income(), because every extra term makes a match by accident likelier. Its amount
-    is `maybe`: that it is in БРУТО does not say whether it owes contributions. That the
-    figures do not match proves nothing: a day's rate can be worked out in other ways.
-    """
-    found = {}
-    for pay, norm in pay_by_days(salary, service, rest, worked, norms):
-        for _, s in _subsets(outside):
-            for extra in [0.0] + unread:
-                if bruto is not None and abs(round(bruto - pay - s - extra, 2)) <= TOL:
-                    income = round(bruto - s - extra, 2)
-                    found[income] = (worked, norm,
-                                     max(extra, found.get(income, (0, 0, 0))[2]))
-    if not found or max(found) - min(found) > TOL:
         return None
-    income = max(found)
-    return (income, *found[income])
-
-
-def paid_on_accruals(row, accruals, sick_pay, voluntary, comp_224, benefits, unread):
-    """Whether the taxable base and the net of the row were both worked out from its
-    accruals, and neither from its БРУТО: then it is БРУТО that leaves an accrual out.
-    Both, because one figure alone may be the wrong one. `row` is what I1 reads."""
-    if None in (row["bruto"], row["lichni"], row["danak"], row["base"], row["neto"]):
-        return False
-
-    def base_from(gross):
-        relieved = [("sick", sick_pay), ("child", row["relief"])] + voluntary
-        return any(abs(round(max(0.0, gross - row["lichni"] - s), 2) - row["base"]) <= TOL
-                   for _, s in _subsets(relieved))
-
-    def net_from(gross):
-        stated, less = (row["neto"], row["deductions"]) if row["neto_pre"] is None else (
-            row["neto_pre"], 0)
-        return any(abs(round(gross - row["lichni"] - row["danak"] - less - tax, 2)
-                       - stated) <= TOL for tax in (0, row["voucher_tax"]))
-
-    apart = (0, comp_224)
-    of_gross = [row["bruto"] + c - s for c in apart
-                for s in [x for _, x in _subsets(benefits)] + unread]
-    if any(base_from(g) or net_from(g) for g in of_gross):
-        return False
-    return any(base_from(accruals + c) and net_from(accruals + c) for c in apart)
+    income = round(accruals, 2)
+    gaps = [round(bruto - income - s, 2)
+            for _, s in _subsets([("обезщетение чл. 224", comp_224)] + benefits)]
+    ways = [way for terms in (0, 1, 2) for way in combinations(unread, terms)
+            if any(abs(gap - sum(v for _, v in way)) <= TOL for gap in gaps)]
+    if not ways:
+        return None
+    return income, list(max(ways, key=lambda way: sum(v for _, v in way)))
 
 
 def stale_cap_finding(sheet, row, year, stated, income, max_insurable, exact, sick_pay,
-                      bonus=0.0, basis="accruals", how="", maybe=0):
+                      bonus=0.0):
     """B4 for a figure that is exactly an earlier period's cap, on a row whose income
-    exceeds it. `income` and `basis` are row_income()'s and `how` says what settled them where
-    the accruals do not fit in БРУТО; `maybe` is what may come on top; `exact` says that
-    nothing more can be insurable, so below the new cap the income is the due figure and not
-    only a floor. At the new cap more income changes nothing.
+    exceeds it. `income` is row_income()'s; `exact` says that nothing more can be insurable,
+    so below the new cap the income is the due figure and not only a floor. At the new cap
+    more income changes nothing.
 
-    No figure is called due where the row may be right after all: something in БРУТО is not
-    explained by its accruals, or only a bonus takes it past the old cap and a bonus can be
-    pay for an earlier month. What the text calls due is what the finding carries.
+    No figure is called due where only a bonus takes the row past the old cap: a bonus can be
+    pay for an earlier month, and then the row is right. What the text calls due is what the
+    finding carries.
     """
     capped = income >= max_insurable - TOL
-    exact = exact and basis == "accruals" and not maybe
     past_work = bool(bonus) and round(income - bonus, 2) <= stated + TOL
-    due = None
-    if (exact or capped) and basis != "partial" and not past_work:
-        due = min(max_insurable, income)
+    due = min(max_insurable, income) if (exact or capped) and not past_work else None
     text = (f"{sheet}!{row}: осигурителен доход {stated:.2f} е точно максималният за "
             f"предходен период, при доход за осигуряване {'' if exact else 'поне '}"
             f"{income:.2f}; за {year} г. максималният е {max_insurable:.2f}")
     if due is not None:
         text += f", дължимо {due:.2f}"
-    elif basis != "partial" and not past_work:
+    elif not past_work:
         text += f", дължимо поне {income:.2f}"
-    if basis == "gross":
-        text += (". Съставките на реда надхвърлят БРУТО, затова доходът тук е самото БРУТО "
-                 "без чл. 224, придобивките и колоните, които не са разпознати или са "
-                 "пренебрегнати в mapping.yaml")
-    text += how
     if sick_pay and abs(round(income - sick_pay, 2) - stated) < 0.005:
         # The same figure with two causes. Which one it is changes what is corrected in
         # the software, not what is owed.
@@ -673,9 +555,6 @@ def stale_cap_finding(sheet, row, year, stated, income, max_insurable, exact, si
         text += (f". Над стария таван го качва само бонусът ({bonus:.2f}): ако е за труд от "
                  f"минал период, той се разпределя към месеците, в които е положен (чл. 6, "
                  f"ал. 2 КСО), и редът може да е верен")
-    if basis == "partial":
-        text += (". Разпознатите начисления не се затварят с БРУТО — първо провери дали „Основна“ е "
-                 "начисленото за отработеното, а не договорената заплата")
     return FN.make_finding(B4_ABOVE_MAX_INSURABLE, sheet=sheet, row=row, stated=stated,
                            due=due, basis=FN.cap_basis(year), text=text)
 
@@ -724,7 +603,8 @@ def check(path, mapping=None, kid=None, group=None, tzpb=None):
                          stale_cap_check=None, stale_cap_unsettled=[],
                          stale_cap_unread={}, stale_cap_fits=[],
                          left_out=[], voucher_tax_unwithheld=[],
-                         voucher_tax_read=None, voucher_tax_open=None)
+                         voucher_tax_read=None, voucher_tax_open=None,
+                         voucher_tax_only_with=[], min_wage_gate=None)
         coverage.append(sheet_cov)
 
         year = min_wage = max_insurable = None
@@ -786,16 +666,22 @@ def check(path, mapping=None, kid=None, group=None, tzpb=None):
         days_meta = known.get("отработени дни")
         norm_metas = [m for m in (known.get(c) for c in DAY_CONCEPTS)
                       if m is not None and not K2_HEADER_EXCLUDE.search(m["header"])]
-        full_month_days, day_sums = None, {}
+        full_month_days = None
         if norm_metas:
+            row_totals = []
             for r in range(s["first_row"], last + 1):
                 values = [_num(ws, m, r) for m in norm_metas]
                 values = [v for v in values
                           if v is not None and abs(v - round(v)) <= DAY_TOL]
                 if values:
-                    day_sums[r] = sum(values)
-            if day_sums:
-                full_month_days = max(day_sums.values())
+                    row_totals.append(sum(values))
+            if row_totals:
+                full_month_days = max(row_totals)
+
+        # Unpaid leave counted in with the days worked: then nobody's days say that they
+        # worked the whole month, and pay under the minimum wage may be the right one.
+        if days_meta is not None and PF.counts_unpaid_leave(days_meta["header"]):
+            sheet_cov["min_wage_gate"] = days_meta["header"]
 
         rows = range(s["first_row"], last + 1)
         unread = [(c, str(ws.cell(s["header_row"], c).value).strip())
@@ -829,6 +715,9 @@ def check(path, mapping=None, kid=None, group=None, tzpb=None):
                 unread.remove((tax_column["col"], tax_column["header"]))
             elif may_be:
                 sheet_cov["voucher_tax_open"] = [m["header"] for m in may_be]
+                sheet_cov["voucher_tax_only_with"] = [
+                    r for r in rows if tax_column
+                    and sheet_voucher_layouts([chain_row(r, tax_column)], tax_rate)]
         chain = {r: chain_row(r, tax_column, tax_sure) for r in rows}
         layouts = sheet_voucher_layouts(chain.values(), tax_rate) if tax_sure else set()
 
@@ -858,132 +747,20 @@ def check(path, mapping=None, kid=None, group=None, tzpb=None):
                                  for c, said in left_out.items()]
         insurable = [c for c in accruals if c not in left_out]
 
-        # What nobody has named, and whether it can be a part of БРУТО at all.
-        ignored = [(c, str(ws.cell(s["header_row"], c).value).strip())
-                   for c in range(1, (ws.max_column or 1) + 1)
-                   if mapping.ignored(ws.cell(s["header_row"], c).value or "")]
-        unread, ignored = ([(c, h) for c, h in columns if not A_CONTRIBUTION.search(h)]
-                           for columns in (unread, ignored))
-
-        def accrued_pay(r):
-            return round(sum(value(c, r) for c in insurable), 2)
-
-        def around(r):
-            comp_224, benefits = outside_gross(r)
-            return [("обезщетение чл. 224", comp_224)] + benefits
-
-        beside = beside_gross([
-            (accrued_pay(r), around(r),
-             {c: _figure(ws.cell(r, c).value) for c, _ in unread + ignored},
-             _num(ws, known.get("бруто"), r)) for r in rows]) if stale_caps else set()
-
-        def may_be_pay(columns, r):
-            """[(header, amount)] of the columns that may be a part of this row's БРУТО."""
-            read = [(h, _figure(ws.cell(r, c).value)) for c, h in columns if c not in beside]
-            most = _num(ws, known.get("бруто"), r) or 0
-            return [(h, v) for h, v in read if 0 < v <= most]
-
-        def income_of(r):
-            """row_income()'s arguments for one row."""
-            return (accrued_pay(r), *outside_gross(r),
-                    [v for _, v in may_be_pay(unread, r)],
-                    [v for _, v in may_be_pay(ignored, r)],
-                    [-v for v in (_figure(ws.cell(r, c).value) for c, _ in unread + ignored)
-                     if v < 0], _num(ws, known.get("бруто"), r))
-
-        def closes(r):
-            """Whether the row's own columns, named or not, give its БРУТО to the cent."""
-            pay, _, _, unread_pay, ignored_pay, taken, bruto = income_of(r)
-            return bruto is not None and bool(
-                closings(pay, around(r), unread_pay + ignored_pay, taken, bruto))
-
-        # Is „Основна“ here the pay for the days worked, or the contract salary? Only a row
-        # with leave or sick pay beside it can tell: its accruals add up to БРУТО in the
-        # first kind of file and exceed it in the second. One that exceeds it by a deduction
-        # on the sheet says neither. {row: it is the first}
-        accrued = {}
         if stale_caps:
             sheet_cov["stale_cap_check"] = (
                 "known" if "основна" in insurable and "осиг. доход" in known else "none")
-            for r in rows:
-                if value("основна", r) > 0 and any(
-                        value(c, r) > TOL for c in ("платен отпуск", "болнични")):
-                    basis = row_income(*income_of(r))[1]
-                    if basis == "accruals" or basis == "gross" and not closes(r):
-                        accrued[r] = basis == "accruals"
+        ignored = [(c, str(ws.cell(s["header_row"], c).value).strip())
+                   for c in range(1, (ws.max_column or 1) + 1)
+                   if mapping.ignored(ws.cell(s["header_row"], c).value or "")]
 
-        def left_out_of_gross(r):
-            """The accrual БРУТО falls short of by exactly its amount, where no column nobody
-            has named is that amount too - a deduction for absence explains the same gap."""
-            bruto = income_of(r)[-1]
-            gaps = [round(accrued_pay(r) - bruto + x, 2) for _, x in _subsets(around(r))]
-            if any(abs(gap - abs(_figure(ws.cell(r, c).value))) <= TOL
-                   for gap in gaps for c, _ in unread + ignored if gap > TOL):
-                return None
-            for names, x in _subsets([(c, value(c, r)) for c in insurable if c != "основна"]):
-                if names and any(abs(gap - x) <= TOL for gap in gaps):
-                    return ", ".join(f"„{known[c]['header']}“" for c in insurable if c in names)
-            return None
+        def paid_in(columns, r, bruto):
+            """[(header, amount)] of the columns that may hold a part of this row's БРУТО:
+            not a deduction shown with a minus, a number of the person or the whole cost."""
+            read = [(h, _figure(ws.cell(r, c).value)) for c, h in columns]
+            return [(h, v) for h, v in read if 0 < v <= (bruto or 0)]
 
-        def settled(r, income, basis, maybe):
-            """(income, basis, how, maybe) for a row whose accruals are not its БРУТО, asked
-            of the row's own days and, where they exceed it, of its own tax and net and then
-            of the other rows. Two answers that contradict each other are none, and the row
-            stays what it was."""
-            pay, comp_224, benefits, unread_pay, ignored_pay, _, bruto = income_of(r)
-            salary = value("основна", r)
-            service = value("клас", r) if "клас" in insurable else 0
-            worked = _num(ws, days_meta, r) if days_meta in norm_metas else None
-            if worked is not None and abs(worked - round(worked)) > DAY_TOL:
-                worked = None
-            parts = (salary, service, pay - salary - service, worked,
-                     {day_sums.get(r, 0), full_month_days or 0})
-            by_days = income_by_days(*parts, around(r), unread_pay + ignored_pay, bruto)
-            by_pay = basis == "gross" and paid_on_accruals(
-                chain[r], pay, value("болнични", r),
-                [(c, value(c, r)) for c in DEDUCTION_CONCEPTS[:2]],
-                comp_224, benefits, unread_pay + ignored_pay)
-            if by_days and not by_pay:
-                income, days, norm, maybe = by_days
-                return income, "days", (
-                    f". „Основна“ е договорената заплата: за {days:g} от {norm:g} дни тя дава "
-                    f"БРУТО точно, и доходът е сметнат по отработеното"), maybe
-            others_accrue = _mostly([v for x, v in accrued.items() if x != r])
-            if basis == "partial" and bruto is not None and not by_days and \
-                    others_accrue is False and not closes(r) and (
-                        value("платен отпуск", r) + value("болнични", r) > TOL
-                        or worked is not None and worked < (full_month_days or 0)):
-                # „Основна“ is the contract salary in the other rows, so here it is more than
-                # what the days earned, and only БРУТО can be gone by - as in row_income().
-                return round(bruto - sum(v for _, v in around(r)) - sum(unread_pay)
-                             - sum(ignored_pay), 2), "gross", "", 0
-            if basis == "partial" and not by_days:
-                # Too little to be all of БРУТО, and as a contract salary it would be less
-                # still. Where the columns nobody has named are enough to fill that gap too,
-                # the row fits both readings and the lower one is all that is known.
-                room = sum(unread_pay) + sum(ignored_pay) + sum(v for _, v in around(r))
-                low = [p for p, _ in pay_by_days(*parts) if 0 <= bruto - p <= room + TOL] if (
-                    bruto is not None) else []
-                if low and room:
-                    least = min(low + [income])
-                    return least, basis, "", round(bruto - least, 2)
-            if by_pay and not by_days:
-                return pay, "accruals", (
-                    ". Съставките на реда надхвърлят БРУТО, но данъчната основа и нетото са "
-                    "сметнати по тях: сгрешено е БРУТО, което изпуска начисление (K1)"), 0
-            if basis == "gross" and not by_days and not by_pay and others_accrue:
-                # The other rows state accrued pay, so this one does too, and it is its
-                # БРУТО that leaves something out - if what it leaves out can be seen.
-                missing_pay = left_out_of_gross(r)
-                if missing_pay:
-                    return pay, "accruals", (
-                        f". БРУТО ({bruto:.2f}) е по-малко от съставките точно с "
-                        f"{missing_pay}, а в другите редове е техният сбор: провери дали не "
-                        f"изпуска начисление (K1)"), 0
-            return income, basis, "", maybe
-
-        stale_rows = {}         # row -> stale_cap_finding()'s income, sick ... how, maybe
-        earned = {}             # row -> its income, where „Основна“ is the contract salary
+        stale_rows = {}         # row -> stale_cap_finding()'s income, sick pay and bonus
         over_cap = {}           # row -> index of its B4 in `findings`
 
         for r in range(s["first_row"], last + 1):
@@ -1042,7 +819,8 @@ def check(path, mapping=None, kid=None, group=None, tzpb=None):
             row_hours = _num(ws, hours_meta, r) if hours_meta is not None else None
             row_days = _num(ws, days_meta, r) if days_meta is not None else None
             part_time = (
-                (full_time_hours is not None and row_hours is not None
+                sheet_cov["min_wage_gate"] is not None
+                or (full_time_hours is not None and row_hours is not None
                  and row_hours < full_time_hours - TOL)
                 or (full_month_days is not None and row_days is not None
                     and row_days < full_month_days - TOL))
@@ -1087,28 +865,28 @@ def check(path, mapping=None, kid=None, group=None, tzpb=None):
                              f"максималния за друг период, не {max_insurable:.2f} "
                              f"за този",
                     ))
-                elif (sheet_cov["stale_cap_check"] == "known" and osnovna
-                      and osnovna > 0
-                      and any(abs(osig - c) < 0.005 for c in stale_caps)):
-                    income, basis, maybe = row_income(*income_of(r))
-                    how = ""
-                    if basis != "accruals":
-                        income, basis, how, maybe = settled(r, income, basis, maybe)
-                    if basis == "days":
-                        earned[r], basis = income, "accruals"
-                    if income > osig + TOL:
-                        stale_rows[r] = (income, value("болнични", r),
-                                         value("бонус", r) if "бонус" in insurable else 0,
-                                         basis, how, maybe)
-                    elif basis == "gross" and accrued_pay(r) + sum(
-                            v for _, v in may_be_pay(unread + ignored, r)) > osig + TOL:
-                        sheet_cov["stale_cap_unsettled"].append(r)
-                    elif income + maybe > osig + TOL:
-                        sheet_cov["stale_cap_unread"][r] = [
-                            h for h, _ in may_be_pay(unread + ignored, r)]
-                    elif maybe and income + maybe >= osig - TOL:
-                        # Its own columns add up to what is declared, one of them unnamed.
-                        sheet_cov["stale_cap_fits"].append(r)
+                elif sheet_cov["stale_cap_check"] == "known" and any(
+                        abs(osig - c) < 0.005 for c in stale_caps):
+                    pay = round(sum(value(c, r) for c in insurable), 2)
+                    bruto = _num(ws, known.get("бруто"), r)
+                    unnamed, aside = (paid_in(x, r, bruto) for x in (unread, ignored))
+                    shown = row_income(pay, *outside_gross(r), unnamed, bruto)
+                    if shown is None:
+                        # Not its income - unless nothing on the sheet reaches the old cap,
+                        # in БРУТО or in a column of either kind, and there is no question.
+                        could = round(pay + sum(v for _, v in unnamed + aside), 2)
+                        if max(could, bruto or 0) > osig + TOL:
+                            sheet_cov["stale_cap_unsettled"].append(r)
+                        elif could >= osig - TOL:
+                            sheet_cov["stale_cap_fits"].append(r)
+                    elif shown[0] > osig + TOL:
+                        stale_rows[r] = (pay, value("болнични", r),
+                                         value("бонус", r) if "бонус" in insurable else 0)
+                    else:
+                        # What the mapping leaves aside proves no income, and may be some.
+                        _, added = row_income(pay, *outside_gross(r), unnamed + aside, bruto)
+                        if pay + sum(v for _, v in added) > osig + TOL:
+                            sheet_cov["stale_cap_unread"][r] = [h for h, _ in added]
 
             # --- F5: ТЗПБ extracted below the declared rate -------------------
             # Skipped on sick/maternity days: the employer's total there also carries
@@ -1194,8 +972,6 @@ def check(path, mapping=None, kid=None, group=None, tzpb=None):
                     "sick_pay": _num(ws, known.get("болнични"), r) or 0.0,
                     "comp_224": _num(ws, known.get("обезщетение чл. 224"), r) or 0.0,
                 }
-                if r in earned:           # the salary in „Основна“ is not
-                    work_base = round(earned[r] - el["sick_pay"], 2)
                 premium = _num(ws, known.get("доброволно здравно осиг. премия"), r) or 0.0
                 if premium and social_threshold is not None:
                     el["excess"] = round(max(0.0, premium - social_threshold), 2)
@@ -1244,9 +1020,7 @@ def check(path, mapping=None, kid=None, group=None, tzpb=None):
                 if d["at_cap"]:
                     sheet_cov["composition_rows_skipped_at_cap"] += 1
                     continue                # B4 already covers the cap
-                if (d["row"] in sheet_cov["stale_cap_unsettled"]
-                        or d["row"] in sheet_cov["stale_cap_unread"]
-                        or d["row"] in sheet_cov["stale_cap_fits"]):
+                if any(d["row"] in sheet_cov[k] for k in STALE_CAP_BY_HAND):
                     continue                # not known to be all its income, see row_income()
                 sheet_cov["composition_rows_evaluated"] += 1
                 el = d["el"]
@@ -1271,10 +1045,7 @@ def check(path, mapping=None, kid=None, group=None, tzpb=None):
                 stale = (s["name"], d["row"], year, d["insurable"], expected_insurable,
                          max_insurable, practice_clear, el["sick_pay"], d["bonus"])
                 if d["row"] in stale_rows:
-                    income, _, _, basis, how, maybe = stale_rows[d["row"]]
-                    findings.append(stale_cap_finding(
-                        *stale[:4], income if basis == "gross" else expected_insurable,
-                        *stale[5:], basis, how, maybe))
+                    findings.append(stale_cap_finding(*stale))
                     continue
 
                 # Declared over the cap, on a row whose own income does not reach it: B4
@@ -1350,10 +1121,10 @@ def check(path, mapping=None, kid=None, group=None, tzpb=None):
                                  f"него",
                         ))
         else:
-            for r, (income, sick, bonus, basis, how, maybe) in stale_rows.items():
+            for r, (income, sick, bonus) in stale_rows.items():
                 findings.append(stale_cap_finding(
                     s["name"], r, year, _num(ws, known.get("осиг. доход"), r), income,
-                    max_insurable, False, sick, bonus, basis, how, maybe))
+                    max_insurable, False, sick, bonus))
             missing = [c for c in COMPOSITION_CONCEPTS if c not in known]
             reasons = []
             if max_insurable is None:
@@ -1413,25 +1184,33 @@ def coverage_report(coverage):
         if c["voucher_tax_open"]:
             L.append(f"- не се вижда дали "
                      f"{', '.join(f'„{h}“' for h in c['voucher_tax_open'])} е данък върху "
-                     f"ваучери за сметка на лицето: нетата на листа не показват да е удържан. Ако "
-                     f"е, срокът е краят на следващия месец (чл. 65, ал. 18 ЗДДФЛ); обяви "
-                     f"колоната в mapping.yaml")
+                     f"ваучери за сметка на лицето: "
+                     + (f"нетото се затваря само с тази колона на редове "
+                        f"{_listed(c['voucher_tax_only_with'])}, а на други и без нея"
+                        if c["voucher_tax_only_with"] else
+                        "нетата на листа не показват да е удържан")
+                     + ". Ако е, срокът е краят на следващия месец (чл. 65, ал. 18 ЗДДФЛ); "
+                       "обяви колоната в mapping.yaml")
         if c["voucher_tax_unwithheld"]:
             L.append(f"- данък върху ваучери, който не се вижда в нетото: редове "
                      f"{_listed(c['voucher_tax_unwithheld'])}. Нетото не е променено с него, "
                      f"а „ДДФЛ“ не показва, че е вътре. За удържане срокът е краят на "
                      f"следващия месец (чл. 65, ал. 18 ЗДДФЛ) — виж следващата ведомост, "
                      f"преди да съдиш; сума с минус е данък за връщане на лицето")
+        if c["min_wage_gate"]:
+            L.append(f"- минималната работна заплата и минималният осигурителен доход (B1/B5) "
+                     f"не са сравнени: „{c['min_wage_gate']}“ брои и неплатения отпуск, затова "
+                     f"не се вижда кой е работил целия месец")
         if c["stale_cap_unsettled"]:
             L.append(f"- таван, останал от предходна година (B4): неустановено за редове "
                      f"{_listed(c['stale_cap_unsettled'])}. Осигурителният доход е точно "
-                     f"старият таван, а съставките надхвърлят БРУТО: или „Основна“ е договорената "
-                     f"заплата и редът може да е верен, или БРУТО изпуска начисление (K1) и "
-                     f"таванът е стар. Нито дните, нито данъчната основа и нетото, нито другите "
-                     f"редове показват кое от двете; сравни ръчно")
+                     f"старият таван, а разпознатите съставки не дават БРУТО, затова не се вижда "
+                     f"какъв е доходът: „Основна“ може да е договорената заплата, БРУТО може да "
+                     f"изпуска начисление (K1) или да е намалено с удръжка, или да съдържа сума в "
+                     f"неразпозната или пренебрегната колона. Сметни дохода ръчно: ако е над "
+                     f"стария таван, редът е осигурен по него")
         for r, headers in c["stale_cap_unread"].items():
-            names = ", ".join(f"„{h}“" for h in headers[:5]) + (
-                f" и още {len(headers) - 5} колони" if len(headers) > 5 else "")
+            names = " и ".join(f"„{h}“" for h in headers)
             L.append(f"- таван, останал от предходна година (B4): неустановено за ред {r}. "
                      f"Осигурителният доход е точно старият таван и разпознатите съставки не го "
                      f"надхвърлят, но с {names} го надхвърлят. Ако "
@@ -1454,8 +1233,7 @@ def coverage_report(coverage):
         skipped_no_work = c["composition_rows_skipped_no_work"]
         skipped_cap = c["composition_rows_skipped_at_cap"]
         skipped_no_value = c["composition_rows_skipped_no_value"]
-        unsettled = sum(len(c[k]) for k in ("stale_cap_unsettled", "stale_cap_unread",
-                                            "stale_cap_fits"))
+        unsettled = sum(len(c[k]) for k in STALE_CAP_BY_HAND)
         L.append(f"- съставът на осигурителния доход: {evaluated} от "
                  f"{c['rows_total']} реда проверени"
                  + (f"; {skipped_no_work} без начисления за труд (чл. 6, ал. 2 КСО)"
@@ -1464,8 +1242,7 @@ def coverage_report(coverage):
                     if skipped_cap else "")
                  + (f"; {skipped_no_value} без стойност в „Осигурителен доход“"
                     if skipped_no_value else "")
-                 + (f"; {unsettled} с начисление в колона, която не е разпозната или е "
-                    f"пренебрегната, или със съставки над БРУТО"
+                 + (f"; {unsettled} на стария таван, чиито съставки сами не показват дохода"
                     if unsettled else ""))
     return "\n".join(L) + "\n"
 
