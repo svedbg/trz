@@ -124,13 +124,15 @@ def check(path, mapping=None, kid=None, group=None, tzpb=None):
         if last_data_row < s["first_row"]:
             continue
 
+        # What the sheet as a whole says first: „ДДФЛ 10%“ is no concept by its name alone.
+        read = {m["col"]: concept for concept, m in s["known"].items()}
         headers = {}                         # col -> (header text, concept or None)
         for c in range(1, (ws.max_column or 1) + 1):
             raw = ws.cell(s["header_row"], c).value
             text = str(raw).strip() if raw is not None else ""
             if not text or mapping.ignored(text):
                 continue
-            headers[c] = (text, PF.classify(text, mapping))
+            headers[c] = (text, read.get(c) or PF.classify(text, mapping))
 
         for r in range(s["first_row"], last_data_row + 1):
             for c, (header, concept) in headers.items():

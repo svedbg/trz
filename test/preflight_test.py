@@ -158,6 +158,59 @@ def main():
         for header, concept in (("НЕТО за изплащане (след данък ваучери)", "нето"),
                                 ("НЕТО преди удръжки и данък ваучери", "нето преди удръжки")):
             check(P.classify(header) == concept, f"„{header}“ is {concept}")
+        # „ДДФЛ“ beside a rate, a unit or „удържан“ is the income tax where no other column
+        # is. Unread, it left the sheet without a required column and stopped the audit.
+        def with_tax(*headers):
+            wb = G.clean()
+            ws = wb.active
+            col, = [c.column for c in ws[G.HEADER_ROW] if c.value == "ДДФЛ"]
+            ws.cell(G.HEADER_ROW, col, headers[0])
+            for k, header in enumerate(headers[1:], start=1):
+                ws.cell(G.HEADER_ROW, ws.max_column + 1, header)
+            path = os.path.join(tmp, "tax.xlsx")
+            G.save(wb, path)
+            sig, data = signals_for(path)
+            return sig, data["sheets"][0]
+
+        for header in ("ДДФЛ 10%", "ДДФЛ (10%)", "ДДФЛ - 10 %", "ДДФЛ 10,00%", "10% ДДФЛ",
+                       "ДДФЛ, 10 на сто", "ДДФЛ (лв.)", "ДДФЛ EUR", "ДДФЛ, €",
+                       "Удържан ДДФЛ", "Удържан ДДФЛ 10%", "Авансов ДДФЛ", "Месечен ДДФЛ",
+                       "ДДФЛ за месеца", "ДДФЛ сума", "ДДФЛ общо", "Удръжка ДДФЛ (10%)"):
+            sig, sheet = with_tax(header)
+            check(not sig and sheet["known"].get("данък", {}).get("header") == header,
+                  f"„{header}“ is the income tax when no other column is, got {sorted(sig)}")
+        # Other quantities that name the tax, and the tax at a rate that is not its own.
+        for header in ("ДДФЛ %", "Ставка ДДФЛ", "ДДФЛ ставка 10%", "Основа за ДДФЛ",
+                       "Основа ДДФЛ 10%", "Доход преди ДДФЛ", "Нето след ДДФЛ",
+                       "ДДФЛ за връщане", "ДДФЛ 10% за връщане", "ДДФЛ за довнасяне",
+                       "ДДФЛ от началото на годината", "ДДФЛ предходен месец",
+                       "ДДФЛ за сметка на работодателя", "Без ДДФЛ", "ДДФЛ 7%", "Данък 7%",
+                       "ДДФЛ 10% / 7%"):
+            sig, sheet = with_tax(header)
+            check("данък" not in sheet["known"] and P.MISSING_REQUIRED in sig,
+                  f"„{header}“ is not guessed to be the income tax, got {sorted(sig)}")
+        # Beside the plain column it is a part of it, or its total: left unread, not a
+        # second „данък“ that stops a file which was read before.
+        for beside in ("ДДФЛ 10%", "Удържан ДДФЛ", "ДДФЛ общо", "ДДФЛ 7%", "Данък 7%"):
+            sig, sheet = with_tax("ДДФЛ", beside)
+            check(not sig & P.BLOCKING and sheet["known"]["данък"]["header"] == "ДДФЛ"
+                  and beside in sheet["unknown"],
+                  f"„ДДФЛ“ stays the tax beside „{beside}“, got {sorted(sig)}")
+        for beside in ("ДДФЛ 7%", "Данък 7%"):
+            sig, sheet = with_tax("ДДФЛ 10%", beside)
+            check(not sig & P.BLOCKING and sheet["known"]["данък"]["header"] == "ДДФЛ 10%"
+                  and P.may_be_voucher_tax(beside),
+                  f"„ДДФЛ 10%“ beside „{beside}“: the second is left to the figures")
+        sig, sheet = with_tax("ДДФЛ 10%", "Авансов ДДФЛ")
+        check(P.MISSING_REQUIRED in sig and "данък" not in sheet["known"],
+              "two such columns and no plain one: neither is guessed")
+        real, P.R.load_flat = P.R.load_flat, lambda *a: {}
+        try:
+            sig, sheet = with_tax("ДДФЛ 10%")
+        finally:
+            P.R.load_flat = real
+        check(P.MISSING_REQUIRED in sig and "данък" not in sheet["known"],
+              "with no tax rate in the reference, no rate says which tax it is")
         check(P.classify("Ваучери за храна") is None,
               "the vouchers themselves are not a tax on them")
         for header in ("Данъчно облекчение за деца", "Облекчение за деца"):

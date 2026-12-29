@@ -230,7 +230,11 @@ A false positive fails exactly like a miss.
   does. The amount may be negative (a refund), so test it with `abs()`.
   A header that fits the tax and something beside it alike („Данък ваучери за сметка на
   работодателя“) is claimed by no concept: `may_be_voucher_tax()` marks it and
-  `voucher_tax_column()` asks the nets of the same rows.
+  `voucher_tax_column()` asks the nets of the same rows. So is a bare tax at a rate that is
+  not the income tax's („ДДФЛ 7%“); the rate comes from `rates.py`, never from the pattern.
+  „ДДФЛ 10%“ is the other way round: `may_be_income_tax()` is asked of the sheet, after
+  every column is read, and only where none of them is the tax and one alone may be. As a
+  spelling in `CONCEPTS` it would stop every file that prints it beside a plain „ДДФЛ“.
   *The stale cap in B4:* `stale_cap_finding()` runs on recognised columns alone, with no
   zero-unknown-columns gate, because a copied December file is exactly the one nobody has
   mapped yet; the price is that below the new cap its due is "at least" until the
@@ -240,7 +244,12 @@ A false positive fails exactly like a miss.
   correct rows. Accruals that are БРУТО to the cent are income; fewer than БРУТО with a
   rest nothing explains means a finding with no due figure; more than БРУТО means only
   БРУТО itself is trusted, less everything in it that may owe no contributions, and the row
-  is named in the coverage when that does not pass the old cap. The sentence is built from
+  is named in the coverage when that does not pass the old cap. Before that `settled()`
+  asks for a proof, in both directions: the salary for the days worked is БРУТО to the cent
+  (`income_by_days()`, the row is right or its due is exact), or the taxable base and the net
+  were both worked out from the accruals (`paid_on_accruals()`, БРУТО is the wrong cell).
+  Only a match proves; days that do not give БРУТО say nothing, because leave shown as
+  „в т.ч.“ looks the same. Two proofs that disagree are none. The sentence is built from
   `due`, never beside it. It compares against income that carries contributions, never the
   gross - чл. 224 pay sits outside.
   *What a column holds is settled by the figures, not by its name.* The second and

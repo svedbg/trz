@@ -59,6 +59,9 @@ try:
 except ImportError:                                          # pragma: no cover
     sys.exit("openpyxl is required: pip install -r test/requirements.txt")
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import rates as R                                             # noqa: E402
+
 SKILL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STAVKI = os.path.join(SKILL_DIR, "references", "stavki.md")
 
@@ -385,9 +388,46 @@ def final_tax_concept(h):
     return "данък ваучери"
 
 
+# „ДДФЛ“ or „Данък“ with nothing beside it but a rate, a unit, or a word that says it is
+# this month's tax withheld. A closed list on purpose: „ДДФЛ за връщане“, „Основа за ДДФЛ“
+# and „ДДФЛ %“ are other quantities.
+_TAX_AND_RATE = re.compile(
+    r"(?:(?:удържан|авансов|месечен|сума|удръжка|общо|за месеца|данък|ддфл|лв|eur|евро|€"
+    r"|\d+(?:[.,]\d+)? ?(?:%|на сто))(?:[\s.,:;()/-]+|$))+")
+
+
+def _tax_rate_said(h):
+    """(whether a normalised header is a bare tax, the rate it names or None)."""
+    h = re.sub(r"^\W+", "", h)
+    if not (_TAX_AND_RATE.fullmatch(h) and re.search(r"\b(?:данък|ддфл)\b", h)):
+        return False, None
+    said = {float(x.replace(",", ".")) for x in re.findall(r"(\d+(?:[.,]\d+)?) ?(?:%|на)", h)}
+    return len(said) < 2, next(iter(said), None)
+
+
+def _income_tax_rate():
+    return R.load_flat(SKILL_DIR).get("tax_rate_pct")
+
+
+def _at_another_rate(h):
+    """A bare tax at a rate that is not the income tax's: „ДДФЛ 7%“ beside „ДДФЛ 10%“."""
+    bare, rate = _tax_rate_said(h)
+    return bare and rate is not None and _income_tax_rate() not in (None, rate)
+
+
+def may_be_income_tax(header):
+    """Whether an unrecognised header is the income tax if no other column is. Asked of the
+    sheet and not of the header alone: beside a plain „ДДФЛ“, „ДДФЛ 10%“ is a part of it,
+    and claiming both would stop a correct file with DUPLICATE_CONCEPT. A rate the
+    reference does not confirm settles nothing."""
+    bare, rate = _tax_rate_said(norm(header))
+    return bare and (rate is None or rate == _income_tax_rate())
+
+
 def may_be_voucher_tax(header):
     """Whether an unrecognised header may still be the tax on the vouchers."""
-    return final_tax_concept(norm(header)) is MAYBE_THE_TAX
+    h = norm(header)
+    return final_tax_concept(h) is MAYBE_THE_TAX or _at_another_rate(h)
 
 
 # „неплатен отпуск“ contains its opposite, and beside another quantity it makes that
@@ -433,6 +473,8 @@ def classify(header, mapping=None):
         return None
     if tax:
         return tax
+    if _at_another_rate(h):
+        return None
     if "неплатен" in h:
         if not _UNPAID_ASIDE.search(h):
             return None
@@ -596,7 +638,7 @@ def analyse(path, mapping=None, kid=None, group=None, tzpb=None):
             info["signals"].append((NO_HEADER, score))
             continue
 
-        duplicates = {}
+        duplicates, income_tax = {}, []
         for c in range(1, (wv.max_column or 1) + 1):
             raw = wv.cell(header_row, c).value
             if raw is None or not str(raw).strip():
@@ -616,6 +658,13 @@ def analyse(path, mapping=None, kid=None, group=None, tzpb=None):
                     info["name_col"] = c
             else:
                 info["unknown"].append(text)
+                if may_be_income_tax(text):
+                    income_tax.append((c, text))
+        # Two such columns and none of them plain: which is the tax is not for a guess.
+        if "данък" not in info["known"] and len(income_tax) == 1:
+            (c, text), = income_tax
+            info["known"]["данък"] = {"col": c, "header": text}
+            info["unknown"].remove(text)
 
         if duplicates:
             info["signals"].append(

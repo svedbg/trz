@@ -168,6 +168,20 @@ def run_fixture(tmpdir):
         else:
             print(f"ok   {label:24s} -> {got or 'nothing'}")
 
+    # A tax column that preflight.py reads from the sheet as a whole and not from its name
+    # is money here too, although the header carries a percent sign.
+    def by_rate(ws, totals_row):
+        col = HEADERS.index("ДДФЛ") + 1
+        ws.cell(HEADER_ROW, col, "ДДФЛ 10%")
+        ws.cell(totals_row, col, ws.cell(totals_row, col).value + 1.00)
+    path = os.path.join(tmpdir, "by_rate.xlsx")
+    build(path, mutate=by_rate)
+    got = [f["id"] for f in KC.check(path)]
+    if got != [KC.K5_TOTAL_NOT_SUM]:
+        fail(f"a wrong total under „ДДФЛ 10%“: expected one K5, got {got or 'nothing'}")
+    else:
+        print("ok   a wrong total under „ДДФЛ 10%“ -> K5")
+
     # the report renders without raising, for both the silent and the found case
     clean_path = os.path.join(tmpdir, "clean.xlsx")
     KC.report(clean_path, KC.check(clean_path))
