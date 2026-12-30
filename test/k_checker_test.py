@@ -171,9 +171,13 @@ def run_fixture(tmpdir):
     # A tax column that preflight.py reads from the sheet as a whole and not from its name
     # is money here too, although the header carries a percent sign.
     # The tax at another rate, which is no concept until the nets say so, is money as well.
-    for header in ("ДДФЛ 10%", "Данък 7%", "ДДФЛ 7%", "Данък върху фирмени ваучери 7%"):
+    # So is an income whose name says that it holds the pay for some days.
+    for header, plain in (("ДДФЛ 10%", "ДДФЛ"), ("Данък 7%", "ДДФЛ"), ("ДДФЛ 7%", "ДДФЛ"),
+                          ("Данък върху фирмени ваучери 7%", "ДДФЛ"),
+                          ("Осигурителен доход (в т.ч. дни неплатен отпуск)",
+                           "Осигурителен доход")):
         def by_rate(ws, totals_row):
-            col = HEADERS.index("ДДФЛ") + 1
+            col = HEADERS.index(plain) + 1
             ws.cell(HEADER_ROW, col, header)
             ws.cell(totals_row, col, ws.cell(totals_row, col).value + 1.00)
         path = os.path.join(tmpdir, "by_rate.xlsx")
@@ -211,6 +215,16 @@ MONEY_LIKE_CASES = {
     "Данък ваучери за сметка на работодателя, %": False,
     "Ставка данък ваучери за сметка на работодателя": False,
     "Коефициент данък ваучери за сметка на работодателя": False,
+    "Данък ваучери %": False,
+    "Ставка данък ваучери": False,
+    "Данък ваучери за сметка на работодателя (ставка 7%)": True,
+    "Коеф. данък ваучери": False,
+    "Данък ваучери 7%": True,
+    "ДДФЛ 10% и ваучери 7%": True,
+    "Данък 10% и данък ваучери 7%": True,
+    "ДДФЛ 10%": True,
+    "ДДФЛ %": False,
+    "Ставка ДДФЛ": False,
 }
 
 

@@ -235,15 +235,23 @@ A false positive fails exactly like a miss.
   „ДДФЛ 10%“ is the other way round: `may_be_income_tax()` is asked of the sheet, after
   every column is read, and only where none of them is the tax and one alone may be. As a
   spelling in `CONCEPTS` it would stop every file that prints it beside a plain „ДДФЛ“.
-  The same question is put to a header that names both taxes („ДДФЛ 10% и ваучери 7%“), and
-  `required_beside_unpaid_leave()` puts it for „Отработени дни (в т.ч. неплатен отпуск)“ and
-  the other required concepts. Days that hold the unpaid leave do not say how long anybody
-  worked, so B1/B5 are not compared on that sheet and `min_wage_gate` says so.
+  A header that names both taxes („ДДФЛ 10% и ваучери 7%“) comes last: only where no other
+  unread column speaks of a tax (`names_both_taxes()`, `names_another_tax()`), because beside
+  one it is their total. `required_beside_unpaid_leave()` asks the same of the sheet for
+  „Отработени дни (в т.ч. неплатен отпуск)“ and the other required concepts. Days that hold the
+  unpaid leave do not say how long anybody worked, so B1/B5 are not compared on that sheet and
+  `min_wage_gate` says so.
   In `voucher_tax_column()` the nets vote, one row one vote. Two thirds make the column the
   tax; only a sheet that closes without it on EVERY row makes it something else. Anything
-  between leaves it open and names the rows (`voucher_tax_only_with`): the tax may have been
+  between leaves it open and names the rows (`voucher_tax_open`): the tax may have been
   withheld from one person this month and be due from the others next month, and a majority
-  that outvoted that person accused the one row that was right.
+  that outvoted that person accused the one row that was right. So does a second column that
+  some row closes with.
+  **A header that is not clear stops the file or stays unread, and `mapping.yaml` answers it.
+  Do not add a rule that reads one more way of writing a tax.** „Окончателен ДДФЛ“ is the final
+  tax of чл. 38, as its name says. One round made it „either tax“, to spare a recalculated
+  income tax a line in the coverage; the next found that change stopping correct files with
+  „ДДФЛ 10%“ beside it and accusing every row of a file with „ДДФЛ авансово“.
   *The stale cap in B4:* `stale_cap_finding()` runs on recognised columns alone, with no
   zero-unknown-columns gate, because a copied December file is exactly the one nobody has
   mapped yet; the price is that below the new cap its due is "at least" until the
@@ -251,8 +259,13 @@ A false positive fails exactly like a miss.
   happened. It compares income that carries contributions, never the gross - чл. 224 pay sits
   outside - and its sentence is built from `due`, never beside it.
   **One rule decides which rows it may judge** (`row_income()`): the recognised accruals are
-  БРУТО to the cent, with or without the чл. 224 pay and the benefits, and with at most two
-  payments in columns nobody has named. Such a row is reported or it is right. Every other row
+  БРУТО to the cent, with the чл. 224 pay in, with or without the benefits, and with at most two
+  payments in columns nobody has named. Contributions, taxes, rates and counts are not payments
+  (`NOT_PAY`): the 5% for the pension fund is one day's pay in a month of 20 working days, and
+  the row's own „№“ beside a night pay once closed a БРУТО. A word more in that list can only
+  leave a row to a person. The чл. 224 pay is never left out to make a row close: a leaver paid
+  for as many days as the leave taken has the two in one amount. Such a row is reported or it is
+  right. Every other row
   at the old cap goes to `stale_cap_unsettled` - or to `stale_cap_unread`, with the columns
   that decide it - and a person works it out. **Do not add a rule that infers the income of a
   row that does not close**, however sure it looks. „Основна“ is the contract salary in some
@@ -263,8 +276,9 @@ A false positive fails exactly like a miss.
   are named, some of them plainly wrong to a reader (a БРУТО over the old cap by itself).
   `run_known_income()` in `audit_test.py` draws the true income first and writes the columns
   from it; when anything here changes, raise its `cases` to 3000 once. It fails on 1 of them
-  today: a deduction of 118.52 beside 118.54 of unread pay, which the figures cannot tell
-  apart. The last commit with the inference in it fails on 197.
+  today: a deduction of 239.81 beside unread pay of 141.71 and 98.10, which the figures cannot
+  tell apart. What it does not draw it cannot see: until it drew leavers and the pension fund it
+  failed on 1 as well, and the same commit fails on 103 with them.
   *What a column holds is settled by the figures, not by its name.* The second and
   the third review of these rules each found headers the word lists of the fix before had
   misread, in both directions, and 3000 seeds agreed both times because the generator

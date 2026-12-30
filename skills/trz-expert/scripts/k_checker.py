@@ -99,9 +99,9 @@ _NOT_MONEY = re.compile(
 def _is_money_like(header, concept):
     if concept:
         return concept not in _DAY_OR_PERCENT_CONCEPTS
-    if PF.may_be_voucher_tax(header):    # „Данък 7%“ is a tax and its rate, „Данък, %“ a rate
-        header = re.sub(r"\d+(?:[.,]\d+)? ?%", "", header)
-    return not _NOT_MONEY.search(header)
+    # „Данък 7%“ is an amount and its rate; „Данък, %“, a rate alone, is none of the three.
+    return (PF.may_be_voucher_tax(header) or PF.may_be_income_tax(header)
+            or PF.names_both_taxes(header) or not _NOT_MONEY.search(header))
 
 
 def check(path, mapping=None, kid=None, group=None, tzpb=None):
