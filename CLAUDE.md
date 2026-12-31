@@ -417,13 +417,14 @@ A false positive fails exactly like a miss.
   reason in `by_hand`. **Never let the declared figure choose between two readings.** The first
   version called a row right when any reading of БРУТО matched it, and the review found 45 of 118
   wrong rows called right and correct rows with an insured card accused. So the section is
-  read whole or not at all: without `base_salary` or `without_contributions` it stops the file
-  (`PF.payment_problems()`, which `audit.py` asks too), and the template ships with every key
-  empty. An empty key is no answer; `[]` says „none“.
+  read whole or not at all: without `base_salary`, `without_contributions`, `insured_whole` or
+  `insured_over_threshold` it stops the file (`PF.payment_problems()`, which `audit.py` asks
+  too), and the template ships with every key empty. An empty key is no answer; `[]` says „none“.
   What the mapping leaves open goes to a person: чл. 224 pay or a benefit placed neither in
   `in_gross` nor in `beside_gross`, a cell that is no number, a net that does not follow from
-  БРУТО, an amount in `ignore` that is exactly the difference, a listed column whose name says
-  otherwise (`_doubt()`). A person's row is not „проверен“, and the report opens with it.
+  БРУТО, an income that is exact without an amount in `ignore` (`missed_payment()`: it may be a
+  payment in БРУТО), a listed column whose name says otherwise (`_doubt()`). A person's row is
+  not „проверен“, and the report opens with it.
   An income taken from БРУТО carries no due figure, but for the cap where the declared income is
   over it: a missing accrual makes it too small and money in no column too large, and neither
   shows. A payment under `with_contributions` that alone takes a row over the old cap gets the
@@ -431,25 +432,34 @@ A false positive fails exactly like a miss.
   With `payments` a row declared at the cap and a row of somebody who did not work a day are asked
   about like any other. Without it both are passed over, and the findings of a file without it
   must stay what they were before the section existed. A row at the cap is judged only if it stays
-  under with every benefit that the file is not known to leave out (`reaches_cap()`). One whose
-  income is open is passed over only if the least it may have earned gets there
-  (`least_income()`), else it is a person's: it was silent for one version, next to a text that
-  promised a person. A declared cap says „at least“: whatever is compared with it is compared as
-  `>=`, never as the sum that equals it.
+  under with every benefit that the file is not known to leave out (`reaches_cap()`). **One whose
+  income is open is always a person's.** For one version it was passed over where „the least it
+  may have earned“ got to the cap, and no such least exists: БРУТО may hold the leave twice, a
+  payment left in `ignore` or money in no column, and 1,059 of 2,285 such rows were silent. The rule
+  costs a few correct rows more, measured at 4 and 22 of about 7,950. A declared cap says „at
+  least“: whatever is compared with it is compared as `>=`, never as the sum that equals it.
   чл. 222, ал. 1 КТ has a list of its own (`pension_only`) and its rows are a person's: some
   contributions are due on one income there and the rest on another.
   Pay and benefits written as text are read. БРУТО, the net and what is between them are not, and
   such a row is a person's (`not_a_number()`), because `net_confirms()` works on numbers.
-  An insured benefit that is neither a card nor a premium has no list, so a row that is over by
-  exactly such an amount in `ignore` is a person's - all of it, or what is over the tax-free
-  threshold as `stavki/socialni-razhodi.md` reads it (`insured_parts()`) - but not where it is
-  money taken off (`NOT_GIVEN`): the deduction for absence is what a contract salary insured
-  whole is over by. At the cap any benefit that gets the row there does, unless three rows or
-  more show that the file leaves it out (`left_uninsured()`).
+  **The other benefits that are insured are the company's word too** (`insured_whole`,
+  `insured_over_threshold`), and `insured_benefits()` puts them in every income and every due
+  figure. What is in `ignore` excuses nobody as a benefit. One version worked it out from the
+  name, the amount and the other rows, and the next review found four holes in it: „Допълнително
+  здравно осигуряване“ was no benefit and „МОД“ was one, three benefits were one too many, and
+  three wrong rows proved that a file insures none. **Do not bring the guess back**; the finding
+  says when its difference is exactly a column in `ignore`, and the mapping answers it.
+  The threshold is one for the person (`stavki/socialni-razhodi.md`), the health premium included.
+  A row that is right only with a threshold for each benefit is a person's (`OWN_THRESHOLD`), and
+  so is one insured on a benefit without a day worked (`BENEFIT_ALONE`). A premium beside such a
+  benefit says nothing of what the file does with premiums (`shared`). The card and the premium
+  themselves stay out of the two lists: rows show what the file does with them, and F10 is about
+  the rows that differ.
   Known and left as they are, by decision (review round 3): with a column nobody has named, B4 at
   another cap of the year keeps the cap as due though the income is known; a blank or text
-  „Осигурителен доход“ is only counted; an insured benefit in `ignore` is in no due figure, and
-  the row that leaves it out passes for right. `proverki/b.md` and `f.md` tell the reader.
+  „Осигурителен доход“ is only counted. `proverki/b.md` and `f.md` tell the reader. And two
+  mistakes in one row can hide each other: the leave twice in БРУТО, and a deduction for absence
+  as large that is in `ignore`, close to the cent.
   `accrued` is not trusted blindly: where most rows with leave do not close, nobody is accused on
   the strength of it (`denied`). Files that show a deduction for absence in a column of its own
   are neither of the two, and their rows stay with a person.
@@ -458,10 +468,12 @@ A false positive fails exactly like a miss.
   company that answers, with the card in БРУТО or beside it, insured or not, and one more row
   declared wrong in one of the ways of `MISTAKES`; add a new way there before anything else.
   `run_payments_known()` draws what that one does not: both years, a month without a day worked,
-  figures declared at a cap and just under it, text and blank cells, an empty subtotal, a benefit
-  in `ignore` insured whole or in part, чл. 222, ал. 1 pay, чл. 224 pay that nobody has placed,
-  columns that the file does not have. Its first run with these found two more kinds of accused
-  rows that the review had not; run it with 3000 `cases` after a change here.
+  figures declared at a cap and just under it, text and blank cells, an empty subtotal, up to
+  three benefits under several names and in several places beside a health premium, columns in
+  `ignore` that are no benefit, чл. 222, ал. 1 pay, чл. 224 pay that nobody has placed, a wrong
+  БРУТО at the cap, columns that the file does not have. Each review so far found its holes in
+  what this did not draw: one benefit, of 60.00, under one name. Run it with 3000 `cases` after a
+  change here.
 - **Hooks are opt-in:** `git config core.hooksPath .githooks` once.
 - **A fourth channel with no manifest.** `.agents/skills/trz-expert/SKILL.md` is what
   Codex CLI's repository-skill discovery finds — no plugin, no marketplace, just that

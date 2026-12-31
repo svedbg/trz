@@ -1710,8 +1710,8 @@ def run_payments(tmpdir):
     """The `payments` of the mapping: what „Основна“ shows and what БРУТО holds. Every row has
     one income then - its columns, or БРУТО where „Основна“ is the contract salary - or it is
     left to a person with the reason. The declared figure never gets to choose between two."""
-    old = A.R.for_period(A.SKILL_DIR, "max_insurable", 2026, 12)
-    new = A.R.for_period(A.SKILL_DIR, "max_insurable", 2027, 1)
+    older, old, new = (A.R.for_period(A.SKILL_DIR, "max_insurable", *period)
+                       for period in ((2026, 6), (2026, 12), (2027, 1)))
     free = A.R.load_flat(A.SKILL_DIR)["social_expense_threshold_eur"]
     B4, F1, I1 = A.B4_ABOVE_MAX_INSURABLE, A.F1_INSURABLE_UNEXPLAINED, A.I1_VERTICAL
     OPEN = {A.F10_PRACTICE_NOT_ESTABLISHABLE: (None, None)}
@@ -1731,10 +1731,11 @@ def run_payments(tmpdir):
             "Платен отпуск": round(salary * days / 20, 2)}, **more)
 
     def lists(without=(), with_=(), ignore=(), base="contract", in_=(), beside=(card, dzo),
-              pension=()):
+              pension=(), whole=(), over=()):
         return {"payments": {"base_salary": base, "without_contributions": list(without),
                              "with_contributions": list(with_), "pension_only": list(pension),
-                             "in_gross": list(in_), "beside_gross": list(beside)},
+                             "in_gross": list(in_), "beside_gross": list(beside),
+                             "insured_whole": list(whole), "insured_over_threshold": list(over)},
                 "ignore": list(ignore)}
 
     def away(gross, stated, days=0, sick=0, **more):
@@ -2032,7 +2033,8 @@ def run_payments(tmpdir):
         3000.00, 0, stated=new, off=10, **{comp: 100.00})], {}, mapping=lists(),
         why="описът не казва дали обезщетението по чл. 224")
     expect("the same, and БРУТО reaches it", [plain, contract(
-        3600.00, 0, stated=new, off=5, **{comp: 100.00})], {}, mapping=lists())
+        3600.00, 0, stated=new, off=5, **{comp: 100.00})], {}, mapping=lists(),
+        why="описът не казва дали обезщетението по чл. 224")
     expect("a card may take it there", [plain, contract(
         new - 20, 4, stated=new, **{card: 30.00})], OPEN, mapping=lists())
     expect("the cap declared, and earned is less", [plain, row("Лице 2", 1950.00, new)],
@@ -2210,148 +2212,234 @@ def run_payments(tmpdir):
     expect("БРУТО is short of the bonus that is declared", [plain, short_by], {}, mapping=lists(),
            why="е точно БРУТО и още веднъж бонусът")
 
-    # ------------------------------------------------------ a benefit that has no list
-    life = "Застраховка Живот за сметка на работодателя"
-    for base, last in (("accrued", row("Лице 2", 1600.00, 1660.00)), ("contract", contract(
-            2000.00, 0, stated=1660.00, off=4))):
-        expect(f"an insured benefit in `ignore`, {base}", [plain, dict(last, **{life: 60.00})],
-               {}, mapping=lists(base=base, ignore=[life]), add=(life,),
-               why=f"по-голям точно с „{life}“, което")
-        expect(f"the same next to one that is empty, {base}", [plain, dict(last, **{life: 60.00})],
-               {}, mapping=lists(base=base, ignore=[life, aid]), add=(life, aid),
-               why=f"по-голям точно с „{life}“, което")
-    expect("the same without the mapping of payments", [plain, dict(row(
+    # ------------------------------------------------------ the other benefits that are insured
+    life, dpo, pack = ("Застраховка Живот за сметка на работодателя",
+                       "ДПО за сметка на работодателя", "Здравен пакет")
+
+    def stated(names, whole=True, **kw):
+        """The mapping of a company that insures these benefits, which stand beside БРУТО."""
+        return lists(beside=(card, dzo, *names), **{"whole" if whole else "over": names}, **kw)
+
+    def both_ways(income, declared, given, **more):
+        """The same income as accrued pay, and as a contract salary with four days off."""
+        yield "accrued", dict(row("Лице 2", income, declared), **given, **more)
+        yield "contract", dict(contract(round(income / 0.8, 2), 0, stated=declared, off=4),
+                               **given, **more)
+
+    three = {life: 40.00, dpo: 50.00, pack: 60.00}
+    for label, given, over in (
+            ("one benefit", {life: 60.00}, 60 - free),
+            ("two", {life: 60.00, dpo: 50.00}, 110 - free),
+            ("two, each under the threshold", {life: 20.00, dpo: 20.00}, 40 - free),
+            ("three", three, 150 - free), ("one under it", {life: 20.00}, 0),
+            ("one beside a premium under it", {life: 60.00, dzo: 20.00}, 80 - free)):
+        names, whole = [h for h in given if h != dzo], sum(v for h, v in given.items() if h != dzo)
+        for insured, part in ((True, whole), (False, over)):
+            if insured and dzo in given:
+                continue
+            for base, last in both_ways(1600.00, 1600.00 + part, given):
+                about = dict(mapping=stated(names, insured, base=base), add=names)
+                # What the file does with the premium does not show from a row that shares one
+                # threshold with the benefits, and it is right with the premium in and out.
+                premium = OPEN if dzo in given else {}
+                expect(f"{label}, insured by {part:.2f}, {base}", [plain, last], premium,
+                       [3] if base == "contract" else [], **about)
+                if part and dzo not in given and label != "two, each under the threshold":
+                    # Declared without it: it is owed, and the finding says that it is this.
+                    due = 1600.00 + part if base == "accrued" else None
+                    expect(f"{label}, left out, {base}", [plain, *[v for b, v in both_ways(
+                        1600.00, 1600.00, given) if b == base]], {F1: (1600.00, due)},
+                        [3] if base == "contract" else [], **about,
+                        texts=(f"{part:.2f} са придобивки, които дружеството осигурява",
+                               "декларираният е точно без тях"))
+    # Declared by something else, the finding does not say that the benefits are what it lacks.
+    expect("insured, and the row is wrong by another amount", [plain, dict(row(
+        "Лице 2", 1600.00, 1500.00), **{life: 60.00})], {F1: (1500.00, 1660.00)},
+        mapping=stated([life], base="accrued"), add=(life,), silent=("точно без тях",))
+
+    # The threshold is one for the person. A company that has taken it off each benefit is no
+    # correct row and no wrong one for this script to call: a person looks at it.
+    for label, given, over in (
+            ("two", {life: 60.00, dpo: 50.00}, 110 - 2 * free), ("three", three, 150 - 3 * free),
+            ("two under it", {life: 20.00, dpo: 20.00}, 0),
+            ("one beside a premium", {life: 60.00, dzo: 50.00}, 110 - 2 * free),
+            ("one beside a premium that is out", {life: 60.00, dzo: 50.00, pack: 40.00},
+             100 - 2 * free)):
+        names = [h for h in given if h != dzo]
+        for base, last in both_ways(1600.00, 1600.00 + over, given):
+            expect(f"{label}, a threshold for each, {base}", [plain, last],
+                   OPEN if dzo in given else {}, mapping=stated(names, False, base=base),
+                   add=names, why="а той е един за лицето")
+    # The same beside a deduction for absence that the mapping leaves in `ignore`.
+    expect("a threshold for each, and a deduction in `ignore`", [plain, dict(row(
+        "Лице 2", 1500.00, 1610.00 - 2 * free, base=1600.00), **{
+            CUT: 100.00, life: 60.00, dpo: 50.00})], {}, add=(CUT, life, dpo),
+        mapping=stated([life, dpo], False, base="accrued", ignore=[CUT]),
+        why=f"без „{CUT}“")
+    # Three rows with nothing but a premium say that the file insures what is over in it.
+    premiums = [dict(row(f"Лице {n}", 1500.00 + n, 1550.00 + n - free), **{dzo: 50.00})
+                for n in range(3, 6)]
+    shares = dict(mapping=stated([life], False, base="accrued"), add=(life,))
+    with_both = {life: 60.00, dzo: 50.00}
+    expect("the premium is insured, one threshold for both", premiums + [dict(row(
+        "Лице 2", 1600.00, 1710.00 - free), **with_both)], {}, **shares)
+    expect("the same, and the premium is left out", premiums + [dict(row(
+        "Лице 2", 1600.00, 1660.00 - free), **with_both)], {A.F10_EXCESS_ASYMMETRY: (None, None)},
+        **shares)
+    # Where they say that it is not, the row with both may be over by either of them.
+    left = [dict(x, **{"Осигурителен доход": x["БРУТО"]}) for x in premiums]
+    for part in (60 - free, 110 - free):
+        expect(f"the premium is not insured, and {part:.2f} is", left + [dict(row(
+            "Лице 2", 1600.00, 1600.00 + part), **with_both)], {}, **shares)
+    expect("nor at the cap, which it reaches only with the premium", left + [dict(row(
+        "Лице 2", new - 60, new), **with_both)], {}, **shares)
+    # But of a card they show it, and a card that the file leaves out takes nobody to the cap.
+    shared = {life: 60.00, dzo: 20.00, card: 30.00}
+    for counted in (0, 30.00):
+        cards = [dict(row(f"Лице {n}", 1500.00 + n, 1580.00 + n - free + counted), **shared)
+                 for n in range(3, 6)]
+        expect(f"the card on rows with both, {counted:.2f} of it insured", cards + [dict(row(
+            "Лице 2", 1600.00, 1630.00 - counted), **{card: 30.00})],
+            {**OPEN, A.F10_IN_KIND_ASYMMETRY: (None, None)}, **shares)
+        short = round(new - 90 + free, 2)       # under the cap by 10 with all but the card
+        expect(f"the same at the cap, {counted:.2f}", cards + [dict(row(
+            "Лице 2", short, new), **shared)], OPEN, **shares,
+            why=None if counted else "не се получава нито с придобивката")
+    expect("a premium alone is another matter", left + [dict(row(
+        "Лице 2", 1600.00, 1650.00 - free), **{dzo: 50.00})],
+        {A.F10_EXCESS_ASYMMETRY: (None, None)}, **shares)
+    # Nor do such rows show what the file does with a premium that stands alone.
+    unsure = [dict(row(f"Лице {n}", 1500.00 + n, 1560.00 + n - free), **{life: 60.00, dzo: 20.00})
+              for n in range(3, 6)]
+    expect("three rows with both say nothing of a premium", unsure + [dict(row(
+        "Лице 2", 1600.00, 1650.00 - free), **{dzo: 50.00})], OPEN, **shares)
+    expect("nor does the row show it, and neither figure is its own", left + [dict(row(
+        "Лице 2", 1600.00, 1605.00), **with_both)], {}, **shares, why="не се получава нито с")
+
+    # A benefit in БРУТО is in its place there, and one that nobody has placed is an open row
+    # only where БРУТО does not close with it or without it.
+    inside = dict(mapping=lists(in_=[life], whole=[life]), add=(life,))
+    expect("a benefit in БРУТО, insured", [plain, dict(contract(
+        2000.00, 0, 1660.00, stated=1660.00, off=4), **{life: 60.00})], {}, [3], **inside)
+    expect("the same and left out", [plain, dict(contract(
+        2000.00, 0, 1660.00, stated=1600.00, off=4), **{life: 60.00})], {F1: (1600.00, None)}, [3],
+        **inside)
+    nowhere = dict(mapping=lists(whole=[life]), add=(life,))
+    for label, last, why in (
+            ("beside a whole month", dict(row("Лице 2", 1600.00, 1660.00), **{life: 60.00}), None),
+            ("in a whole month", dict(row("Лице 2", 1660.00, 1660.00, base=1600.00), **{
+                life: 60.00}), None),
+            ("beside four days off", dict(contract(2000.00, 0, stated=1660.00, off=4), **{
+                life: 60.00}), "или придобивката на реда")):
+        expect(f"a benefit that nobody has placed, {label}", [plain, last], {}, why=why, **nowhere)
+
+    # Whatever the mapping leaves in `ignore` excuses nobody, by any name: the company has said
+    # that these are all the benefits it insures. The finding says where the answer would be.
+    for other in (life, dpo, "Доброволен пенсионен фонд", "Допълнително здравно осигуряване",
+                  "Медицинско осигуряване", "Лична вноска ДПФ", "Заем", "ЧСИ", "МОД",
+                  "Облагаем доход", "ДЗПО - лице", "Аванс", "Удръжка застраховка"):
+        for income, declared in ((1600.00, 1660.00), (new - 20, new)):
+            hint = "мястото ѝ е в `insured_whole`"
+            exact = income + 60 == declared
+            expect(f"„{other}“ in `ignore`, {declared:.2f}", [plain, dict(row(
+                "Лице 2", income, declared), **{other: 60.00})], {F1: (declared, income)},
+                mapping=lists(base="accrued", ignore=[other]), add=(other,),
+                texts=(f"точно „{other}“", hint) if exact else (),
+                silent=("са придобивки",) if exact else ("са придобивки", hint))
+    expect("an insured benefit in `ignore`, without the mapping of payments", [plain, dict(row(
         "Лице 2", 1600.00, 1660.00), **{life: 60.00})], {F1: (1660.00, 1600.00)},
-        mapping={"ignore": [life]}, add=(life,))
-    for other in ("ДЗПО - лице", "Аванс", "Запор", "Удръжка застраховка"):
-        expect(f"„{other}“ in `ignore` is no benefit", [plain, dict(row(
-            "Лице 2", 1600.00, 1660.00), **{other: 60.00})], {F1: (1660.00, 1600.00)},
-            mapping=lists(base="accrued", ignore=[other]), add=(other,))
+        mapping={"ignore": [life]}, add=(life,), silent=("insured_whole",))
     # The contract salary insured whole is over the income by what was taken off for absence.
-    for other in ("Отсъствия", "Удръжка за отсъствия", "Самоотлъчка", "Неплатен отпуск (сума)",
-                  "Удръжка за закъснения", "Дневно възнаграждение"):
+    for other in ("Отсъствия", "Удръжка за отсъствия", "Самоотлъчка"):
         expect(f"the salary insured whole, „{other}“ in `ignore`", [plain, dict(contract(
             2000.00, 0, stated=2000.00, off=1), **{other: 100.00})], {F1: (2000.00, None)}, [3],
             mapping=lists(ignore=[other]), add=(other,))
 
-    # Only what is over the tax-free threshold may be insured, and then the row is as right: one
-    # threshold for each benefit or one for all of them, the health premium too.
-    over_free = "по-голям точно с превишението над необлагаемия праг на "
-    both = {life: 60.00, "ДПО за сметка на работодателя": 50.00}
-    small = {life: 20.00, "ДПО за сметка на работодателя": 20.00}
-    for label, given, insured in (
-            ("one benefit", {life: 60.00}, 60 - free),
-            ("two, a threshold for each", both, 110 - 2 * free),
-            ("two, one threshold", both, 110 - free),
-            ("two under it, and one threshold", small, 40 - free),
-            ("beside a premium under it", {life: 60.00, dzo: 20.00}, 80 - free)):
-        names = [h for h in given if h != dzo]
-        for base, last in (("accrued", row("Лице 2", 1600.00, 1600.00 + insured)), (
-                "contract", contract(2000.00, 0, stated=1600.00 + insured, off=4))):
-            expect(f"the excess of {label}, {base}", [plain, dict(last, **given)],
-                   OPEN if dzo in given and given[dzo] > free else {},
-                   mapping=lists(base=base, ignore=names), add=names,
-                   why=over_free + " и ".join(f"„{h}“" for h in names))
-    # Under the threshold nothing is insured, and a row that is short is no righter for it.
-    expect("short by what is left of the threshold", [plain, dict(row(
-        "Лице 2", 1600.00, 1600.00 + 20 - free), **{life: 20.00})],
-        {F1: (1600.00 + 20 - free, 1600.00)}, mapping=lists(base="accrued", ignore=[life]),
-        add=(life,))
-    expect("over by more than the excess", [plain, dict(row(
-        "Лице 2", 1600.00, 1630.00), **{life: 60.00})], {F1: (1630.00, 1600.00)},
-        mapping=lists(base="accrued", ignore=[life]), add=(life,))
-    # A file of accrued pay with a deduction for absence in a column of its own.
-    for insured, label in ((60.00, f"и с „{life}“"), (60 - free, "и с превишението над")):
-        less = dict(row("Лице 2", 1500.00, 1500.00 + insured, base=1600.00), **{
-            "Удръжка за отсъствия": 100.00, life: 60.00})
-        expect(f"insured by {insured:.2f}, and a deduction for absence", [plain, less], {},
-               mapping=lists(base="accrued", ignore=[life, "Удръжка за отсъствия"]),
-               add=(life, "Удръжка за отсъствия"),
-               why=f"без „Удръжка за отсъствия“ {label}")
-    # Any other amount in `ignore` may be such a deduction, but not on a row that closes, nor on
-    # one whose income is its БРУТО, and the benefit is not taken off to be put back in part.
-    other = "Корекция"
-    for label, last, wanted, right, base, why in (
-            ("over its БРУТО", row("Лице 2", 1500.00, 1560.00, base=1600.00), {}, (), "accrued",
-             f"без „{other}“ и с „{life}“"),
-            ("that closes", row("Лице 2", 1600.00, 1560.00), {F1: (1560.00, 1600.00)}, (),
-             "accrued", None),
-            ("read from БРУТО", contract(2000.00, 0, stated=1560.00, off=4),
-             {F1: (1560.00, None)}, [3], "contract", None)):
-        expect(f"100 off and 60 on, a row {label}", [plain, dict(
-            last, **{other: 100.00, life: 60.00})], wanted, right, why,
-            mapping=lists(base=base, ignore=[life, other]), add=(life, other))
-    expect("the benefit alone, on a row that does not close", [plain, dict(row(
-        "Лице 2", 1650.00, 1660.00, base=1600.00), **{life: 60.00})], {},
-        mapping=lists(base="accrued", ignore=[life]), add=(life,), why=f"точно с „{life}“")
-    expect("short by the threshold", [plain, dict(row(
-        "Лице 2", 1500.00, 1600.00 - free, base=1600.00), **{life: 60.00})],
-        {F1: (1600.00 - free, None)}, mapping=lists(base="accrued", ignore=[life]), add=(life,))
-    # What is given may have a word of a contribution or of one day's pay in its name.
-    for gift in ("Доброволно пенсионно осигуряване (работодател)", "Вноска ДПФ работодател",
-                 "Доп. пенсионно осигуряване - работодател", "Месечна вноска „Живот“",
-                 "Здравна застраховка (вноска)", "Дневни командировъчни над норматива",
-                 "Дневни пари"):
-        expect(f"„{gift}“ in `ignore`, insured", [plain, dict(row(
-            "Лице 2", 1600.00, 1660.00), **{gift: 60.00})], {},
-            mapping=lists(base="accrued", ignore=[gift]), add=(gift,),
-            why=f"по-голям точно с „{gift}“")
-    for other in ("Допълнително задължително пенсионно осигуряване", "Доп. пенсионно (УПФ)",
-                  "ЗО работодател", "Дневна ставка", "Среднодневно възнаграждение",
-                  "Среден дневен доход", "Удръжка доброволно осигуряване"):
-        expect(f"„{other}“ in `ignore` is not given", [plain, dict(row(
-            "Лице 2", 1600.00, 1660.00), **{other: 60.00})], {F1: (1660.00, 1600.00)},
-            mapping=lists(base="accrued", ignore=[other]), add=(other,))
+    # A benefit makes no income of its own (чл. 6, ал. 2 КСО): whoever did not work has the sick
+    # pay alone, and a file that insures it all the same is not for this script to judge.
+    for declared, found, why in ((140.00, {}, None), (200.00, {}, "няма начисления за труд"),
+                                 (170.00, {F1: (170.00, None)}, None)):
+        expect(f"ill all month with an insured benefit, {declared:.2f}", [plain, dict(away(
+            140.00, declared, 20, 140.00), **{life: 60.00})], found, [] if why else [3], why,
+            mapping=stated([life]), add=(life,))
+    # The name says that it is something else.
+    for name, why in (("Обезщетение чл. 220 (пакет)", "не се дължат вноски (чл. 1, ал. 8"),
+                      ("Обезщетение чл. 222, ал. 1", "само вноските за „Пенсии“ и ДЗПО"),
+                      ("Бонуси 2027", "прилича на „бонус“")):
+        expect(f"„{name}“ among the insured benefits", [plain, dict(row(
+            "Лице 2", 1600.00, 1660.00), **{name: 60.00})], {},
+            mapping=stated([name], base="accrued"), add=(name,), why=why)
 
-    # ------------------------------------------------------------ declared at the cap in force
-    # A benefit that lifts the income to the cap makes the row right, by however much it does.
-    to_cap = f"„{life}“, което описът оставя в `ignore`, вдига дохода до тавана"
-    for base, last in (("accrued", row("Лице 2", new - 20, new)), ("contract", contract(
-            new - 20, 0, stated=new))):
-        expect(f"an insured benefit takes it to the cap, {base}", [plain, dict(
-            last, **{life: 60.00})], {}, mapping=lists(base=base, ignore=[life]), add=(life,),
-            why=to_cap)
-    expect("two benefits together do", [plain, dict(row("Лице 2", new - 90, new), **both)], {},
-           mapping=lists(base="accrued", ignore=list(both)), add=list(both),
-           why="„ДПО за сметка на работодателя“, което описът оставя в `ignore`, вдига")
+    # ------------------------------------------------------------ the caps, with a benefit
+    for base, last in both_ways(new - 20, new, {life: 60.00}):
+        expect(f"an insured benefit takes it to the cap, {base}", [plain, last], {},
+               mapping=stated([life], base=base), add=(life,))
+    expect("two benefits together do", [plain, dict(row("Лице 2", new - 90, new), **{
+        life: 60.00, dpo: 50.00})], {}, mapping=stated([life, dpo], base="accrued"),
+        add=(life, dpo))
+    expect("what is over the threshold does not", [plain, dict(row(
+        "Лице 2", new - 40, new), **{life: 60.00})], {F1: (new, round(new + 20 - free, 2))},
+        mapping=stated([life], False, base="accrued"), add=(life,))
     expect("the benefit is not enough", [plain, dict(row(
-        "Лице 2", new - 80, new), **{life: 60.00})], {F1: (new, new - 80)},
-        mapping=lists(base="accrued", ignore=[life]), add=(life,))
-    # Three others with it are right without it: the file does not insure it, or it is no benefit.
-    said_out = [dict(row(f"Лице {n}", 1500.00 + n, 1500.00 + n), **{life: 60.00})
-                for n in range(3, 6)]
-    expect("a benefit that the file leaves out", said_out + [dict(row(
-        "Лице 2", new - 20, new), **{life: 60.00})], {F1: (new, new - 20)},
-        mapping=lists(base="accrued", ignore=[life]), add=(life,))
-    expect("two rows do not say so", said_out[:2] + [dict(row(
-        "Лице 2", new - 20, new), **{life: 60.00})], {},
-        mapping=lists(base="accrued", ignore=[life]), add=(life,), why=to_cap)
-    expect("nor do three with less than the threshold", [dict(x, **{life: 20.00})
-           for x in said_out] + [dict(row("Лице 2", new - 20, new), **{life: 60.00})], {},
-           mapping=lists(base="accrued", ignore=[life]), add=(life,), why=to_cap)
-    # Nor three with it against two, nor people who did not work, nor rows that are a person's.
-    said_in = [dict(row(f"Лице {n}", 1500.00 + n, 1560.00 + n), **{life: 60.00}) for n in (7, 8)]
-    ill = [dict(away(140.00, 140.00, 20, 140.00), **{"Име": f"Лице {n}", life: 60.00})
-           for n in range(3, 6)]
-    owed = "Обезщетение чл. 222, ал. 1"
-    open_rows = [dict(row(f"Лице {n}", 1600.00 + n, 1500.00 + n, base=1500.00 + n), **{
-        life: 60.00, owed: 100.00}) for n in range(3, 6)]
-    for label, others, pension, right in (("three against two", said_out + said_in, (), ()),
-                                          ("three who are ill", ill, (), [2, 3, 4]),
-                                          ("three for a person", open_rows, (owed,), ())):
-        expect(f"the file does not say, {label}", others + [dict(row(
-            "Лице 2", new - 20, new), **{life: 60.00})], {}, right, add=(life, *pension),
-            mapping=lists(base="contract" if others is ill else "accrued", ignore=[life],
-                          pension=pension), why=to_cap)
-    # A cost as large as the pay is no benefit beside it.
-    for other in ("Общ разход за труд", "Аванс", "Вноски работодател ДОО+ТЗПБ"):
-        amount = 2300.00 if other[0] == "О" else 400.00
-        expect(f"„{other}“ takes nobody to the cap", [plain, dict(row(
-            "Лице 2", 2000.00, new), **{other: amount})], {F1: (new, 2000.00)},
-            mapping=lists(base="accrued", ignore=[other]), add=(other,))
-    expect("over the cap, and a benefit may take it there", [plain, dict(row(
-        "Лице 2", new - 20, new + 40), **{life: 60.00})], {B4: (new + 40, None)},
-        mapping=lists(base="accrued", ignore=[life]), add=(life,), why=to_cap)
+        "Лице 2", new - 80, new), **{life: 60.00})], {F1: (new, new - 20)},
+        mapping=stated([life], base="accrued"), add=(life,))
+    expect("over the cap, and the benefit takes it there", [plain, dict(row(
+        "Лице 2", new - 20, new + 40), **{life: 60.00})], {B4: (new + 40, new)},
+        mapping=stated([life], base="accrued"), add=(life,))
+    expect("over the cap, and it does not", [plain, dict(row(
+        "Лице 2", new - 80, new + 40), **{life: 60.00})], {B4: (new + 40, new - 20)},
+        mapping=stated([life], base="accrued"), add=(life,))
+    # Whether a card takes it there is not known, so nor is it that the cap is due.
+    for income, due in ((new - 20, None), (new, new)):
+        expect(f"over the cap, a card of 30 beside {income:.2f}", [plain, dict(row(
+            "Лице 2", income, new + 40), **{card: 30.00})], {**OPEN, B4: (new + 40, due)},
+            mapping=lists(base="accrued"))
+    for income, due in ((older - 20, None), (older, older)):
+        expect(f"September's cap in June, a card of 30 beside {income:.2f}", [plain, dict(row(
+            "Лице 2", income, old), **{card: 30.00})], {**OPEN, B4: (old, due)},
+            mapping=lists(base="accrued"), title="06.2026")
+    # Without the threshold nobody knows what is over it, and the benefits insured whole are
+    # still insured.
+    load = A.R.load_flat
+    A.R.load_flat = lambda where: {k: v for k, v in load(where).items()
+                                   if k != "social_expense_threshold_eur"}
+    try:
+        for insured, why in ((False, "няма необлагаем праг"), (True, None)):
+            expect(f"no threshold in the reference, insured whole: {insured}", [plain, dict(row(
+                "Лице 2", 1600.00, 1660.00), **{life: 60.00, dzo: 0 if why else 50.00})], {},
+                mapping=stated([life], insured, base="accrued"), add=(life,), why=why)
+    finally:
+        A.R.load_flat = load
+    # The old cap: with the benefit the income is over it, and it is a part of what is due.
+    for base, due in (("accrued", old + 40), ("contract", None)):
+        for columns in ({"add": (life,)}, {"composition": False, "add": (life, "Служебна")}):
+            last = dict(both_ways(old - 20, old, {life: 60.00}))[base]
+            exact = due if len(columns) == 1 else None
+            expect(f"a benefit takes it over the old cap, {base}, {len(columns)}", [plain, last],
+                   {B4: (old, exact)}, [3] if base == "contract" else [],
+                   mapping=stated([life], base=base), texts=(f"{old + 40:.2f}",), **columns)
+    whole_month = dict(row("Лице 2", old - 20, old), **{life: 60.00})
+    expect("the same on a contract salary that is whole", [plain, whole_month],
+           {B4: (old, None)}, mapping=stated([life]), composition=False, add=(life, "Служебна"),
+           texts=(f"дължимо поне {old + 40:.2f}",))
+    expect("the old cap is the income with the benefit", [plain, dict(row(
+        "Лице 2", old - 60, old), **{life: 60.00})], {}, mapping=stated([life]), add=(life,))
+
+    # At the cap in force a row whose income is open is a person's, however much БРУТО and the
+    # columns show: either may hold what is no income of this person's.
+    for label, last, mapping, extra, why in (
+            ("the leave twice in БРУТО", contract(2000.00, 5, 2500.00, stated=new), lists(), (),
+             "колоните дават точно БРУТО"),
+            ("a payment left in `ignore`", dict(contract(
+                2000.00, 0, 1600.00 + 1200.00, stated=new, off=4), **{"Еднократна помощ": 1200.00}),
+             lists(ignore=["Еднократна помощ"]), ("Еднократна помощ",),
+             "сума, която не е в описана колона"),
+            ("money in no column", contract(2450.00, 0, 2760.00, stated=new, off=4), lists(), (),
+             "сума, която не е в описана колона")):
+        for declared in (new, new - 1):
+            expect(f"{label}, declared {declared:.2f}", [plain, dict(
+                last, **{"Осигурителен доход": declared})], {}, mapping=mapping, add=extra,
+                why=why)
     # БРУТО is short of a payment that takes the income there.
     expect("БРУТО is short of the bonus, at the cap", [plain, contract(
         2300.00, 0, stated=new, off=2, **{"Бонус": 400.00})], {}, mapping=lists(),
@@ -2373,7 +2461,8 @@ def run_payments(tmpdir):
             salary, 4, salary + 500, stated=salary), **{jobless: 500.00})], {}, mapping=where,
             add=(jobless,), why="само вноските за „Пенсии“ и ДЗПО (чл. 9, ал. 3, т. 5", **kw)
 
-    # At the cap in force a row is passed over only where the least it may have earned gets there.
+    # At the cap in force a row whose income is open is a person's like any other: how little it
+    # may be depends on what is not known of it.
     pension_only = "само вноските за „Пенсии“ и ДЗПО"
     for label, last, mapping, why, extra in (
             ("чл. 222, ал. 1", dict(row(
@@ -2391,12 +2480,11 @@ def run_payments(tmpdir):
                mapping=mapping, add=(extra,) if extra else (), why=why)
     expect("at the cap without чл. 222, ал. 1 too", [plain, dict(row(
         "Лице 2", new + 2100, new, base=new + 100), **{jobless: 2000.00})], {}, mapping=where,
-        add=(jobless,))
-    # Nothing to ask where the least gets there: a list that says less of the night pay than the
-    # law, or a card that nobody has placed. And no БРУТО says nothing at all.
+        add=(jobless,), why=pension_only)
     expect("over the cap without the night pay", [plain, dict(row(
         "Лице 2", new + 300, new, base=new + 100), **{night: 200.00})], {}, mapping=lists([night]),
-        add=(night,))
+        add=(night,), why="върху възнаграждението за труд")
+    # A card that nobody has placed opens nothing on a whole month: the salary was earned.
     expect("over the cap without the card", [plain, dict(row(
         "Лице 2", new + 10, new), **{card: 30.00})], OPEN, mapping=lists(beside=[]))
     expect("no БРУТО at the cap", [plain, contract(new + 100, 4, stated=new, **{"БРУТО": None})],
@@ -2440,7 +2528,7 @@ def run_payments(tmpdir):
     june = A.R.for_period(A.SKILL_DIR, "max_insurable", 2026, 6)
     autumn = A.R.for_period(A.SKILL_DIR, "max_insurable", 2026, 9)
     for salary, wanted, why in ((1300.00, {B4: (autumn, None)}, pension_only),
-                                (june + 50, {B4: (autumn, june)}, None)):
+                                (june + 50, {B4: (autumn, None)}, pension_only)):
         expect(f"September's cap in June, and чл. 222, ал. 1 beside {salary:.2f}", [plain, dict(row(
             "Лице 2", salary + autumn, autumn, base=salary), **{jobless: autumn})], wanted,
             mapping=where, add=(jobless,), title="06.2026", why=why)
@@ -2654,15 +2742,18 @@ def run_payments(tmpdir):
     path = _y2027_book(os.path.join(tmpdir, "stop.xlsx"), [plain, contract(old, 4)],
                        add=(notice,))
     for label, payments in (
-            ("one payment in both lists", {"base_salary": "contract",
-                                           "without_contributions": [notice],
-                                           "with_contributions": [notice]}),
-            ("the same, the other way round", {"with_contributions": [notice],
-                                               "without_contributions": [notice],
-                                               "base_salary": "contract"}),
+            ("one payment in both lists", lists([notice], [notice])["payments"]),
+            ("the same, the other way round", dict(reversed(
+                lists([notice], [notice])["payments"].items()))),
             ("a bonus that owes nothing", lists(["Бонус"])["payments"]),
-            ("nothing about „Основна“", {"without_contributions": []}),
-            ("no list of what owes nothing", {"base_salary": "contract"}),
+            ("nothing about „Основна“", {k: v for k, v in lists()["payments"].items()
+                                         if k != "base_salary"}),
+            ("no list of what owes nothing", {k: v for k, v in lists()["payments"].items()
+                                              if k != "without_contributions"}),
+            ("no word on the insured benefits", {k: v for k, v in lists()["payments"].items()
+                                                 if k != "insured_whole"}),
+            ("nor on those over the threshold", {k: v for k, v in lists()["payments"].items()
+                                                 if k != "insured_over_threshold"}),
             ("a word that is not one of the two", lists(base="договорена")["payments"]),
             ("a misspelt list", dict(lists()["payments"], without=[]))):
         try:
@@ -2684,7 +2775,15 @@ CUT, LATE, COST, ADVANCE, DAY_RATE = (
     "Удръжка за отсъствия", "Удръжка за закъснения", "Вноски работодател ДОО+ТЗПБ", "Аванс",
     "Дневно възнаграждение")
 FUND = {"ДЗПО - лице": M.EMPLOYEE["upf"], "ДЗПО - работодател": M.EMPLOYER_UPF}
-LIFE, JOBLESS = "Застраховка Живот за сметка на работодателя", "Обезщетение чл. 222, ал. 1"
+JOBLESS = "Обезщетение чл. 222, ал. 1"
+DZO = next(h for h in HEADERS if PF.classify(h) == "доброволно здравно осиг. премия")
+# Benefits under the names that files give them, and columns that are none and hold a figure.
+GIFTS = ("Застраховка Живот за сметка на работодателя", "ДПО за сметка на работодателя",
+         "Доброволен пенсионен фонд (работодател)", "Допълнително здравно осигуряване",
+         "Медицинско осигуряване", "Пенсионен план", "Вноска ДЗОФ", "Дневни над норматива",
+         "Здравен пакет")
+NOTES = {"МОД": 900.00, "Заем": 60.00, "ЧСИ": 400.00, "Облагаем доход": 1808.00, "Отдел": 401,
+         "Договорена заплата": 2000.00}
 MISTAKES = {        # what the declared income is instead of the true one
     "none": lambda x, night, aid, insured: 0,
     "the payment counted in": lambda x, night, aid, insured: x[aid],
@@ -2699,17 +2798,20 @@ MISTAKES = {        # what the declared income is instead of the true one
 
 
 def _known_person(rng, name, contract, sign, night, aid, beside, income, stated, insured=False,
-                  card_in=False, mistake="none", life=0, life_insured=0, jobless=0):
-    """The columns of one person with this true income. `life` is a benefit beside БРУТО that has
-    no place in the mapping, `life_insured` the part of it that is in the income, `jobless` a
-    payment in БРУТО that owes the pension contributions alone."""
+                  card_in=False, mistake="none", given=None, given_insured=0, given_in=0,
+                  jobless=0, hidden=0, there=False):
+    """The columns of one person with this true income. `given` are the other benefits, with the
+    health premium, `given_insured` what of them is in the income and `given_in` what of them is
+    in БРУТО, `jobless` a payment in БРУТО that owes the pension contributions alone, `hidden`
+    money there that is in no column, or None for the leave a second time, and `there` says that
+    nothing was taken off for absence."""
     leave_days = rng.choice((0, 1, 2, 3, 4, 20))
-    absent = 0 if leave_days == 20 else rng.choice((0, 0, 1, 2))
+    absent = 0 if leave_days == 20 or there else rng.choice((0, 0, 1, 2))
     paid = {night: rng.choice((0, round(rng.uniform(20, 220), 2)))}
     klas = rng.choice((0, round(rng.uniform(20, 150), 2)))
     card = rng.choice((0, 30.00))
     # The work and the leave.
-    by_days = round(income - paid[night] - klas - insured * card - life_insured, 2)
+    by_days = round(income - paid[night] - klas - insured * card - given_insured, 2)
     salary = round(by_days * 20 / (20 - absent), 2)
     leave = round(salary * leave_days / 20, 2)
     paid[aid] = rng.choice((0, round(rng.uniform(50, 400), 2), leave))
@@ -2719,7 +2821,8 @@ def _known_person(rng, name, contract, sign, night, aid, beside, income, stated,
     unused = rng.choice((0, 0, 0, leave_days, leave_days + 1, rng.randint(1, 9)))
     left = round(salary * unused / 20, 2)
     bruto = round(income + paid[aid] + jobless + (0 if beside else left)
-                  + (card_in - insured) * card - life_insured, 2)
+                  + (card_in - insured) * card - given_insured + given_in
+                  + (leave if hidden is None else hidden), 2)
     stated = round(stated + MISTAKES[mistake]({
         "Основна за отработеното": shown, "Клас сума": klas, "Платен отпуск": leave,
         COMP: left, CARD: card, "БРУТО": bruto, "income": income, **paid},
@@ -2732,70 +2835,77 @@ def _known_person(rng, name, contract, sign, night, aid, beside, income, stated,
                 COST: round(stated * 0.19, 2), "Обезщетение чл. 224": left, **paid,
                 **{h: round(stated * pct / 100, 2) for h, pct in FUND.items()},
                 ADVANCE: sign * rng.choice((0, 100.00, 250.00, 500.00)),
-                DAY_RATE: round(salary / 20, 2), LIFE: life, JOBLESS: jobless})
+                DAY_RATE: round(salary / 20, 2), JOBLESS: jobless, **(given or {})})
     return out
 
 
 def _judge_payments(tmpdir, where, rows, true, wrong_at, file, insured, card_in, extra, cap,
-                    drop=(), also_right=None, aside=None, for_a_person=(), placed=True, **book):
+                    drop=(), also_right=None, loose=None, unsaid=(), for_a_person=(),
+                    placed=True, gifts=None, **book):
     """Asks audit.py about a sheet whose company fills in `payments`, and about every row of it:
     no correct one is accused, no wrong one passes in silence, and a due figure is the right
     one. `true` is {row: income}, `also_right` {row: other figures that are not a mistake of
-    F1's}, `aside` {row: what its income holds of a benefit in `ignore`}, `for_a_person` the rows
-    that nobody else may settle, and `placed` whether the mapping says where чл. 224 pay stands.
+    F1's}, `loose` {row: what the health premium adds to its income, or would, where the row
+    itself does not show whether it does}, `unsaid` the rows with something that the mapping has
+    left open, `for_a_person` the rows that nobody else may settle, `placed` whether the mapping
+    says where чл. 224 pay stands, and `gifts` {list of `payments`: the other benefits in it}.
     Returns the outcomes, counted.
-
-    A known limit: the benefit in `ignore` is in no due figure, and a row declared without it is
-    as right to audit.py as the others are with it. Nothing else is excused.
     """
     contract, _, night, aid, beside = file
     card = [CARD] if CARD not in drop else []
     comp = [COMP] if COMP not in drop else []
+    premium = [DZO] if DZO not in drop else []
+    gifts = {k: list((gifts or {}).get(k, ())) for k in (
+        "insured_whole", "insured_over_threshold", "in_gross", "beside_gross")}
+    asked = {night, aid, JOBLESS, *(h for names in gifts.values() for h in names)}
     out = Counter()
     findings, (cov,) = A.check(
         _y2027_book(os.path.join(tmpdir, "known.xlsx"), rows, add=extra, drop=drop, **book),
         PF.Mapping({
-            "ignore": [h for h in extra if h not in (night, aid, JOBLESS)], "payments": {
+            "ignore": [h for h in extra if h not in asked], "payments": {
                 "base_salary": "contract" if contract else "accrued",
                 "with_contributions": [night], "without_contributions": [aid],
                 "pension_only": [JOBLESS] * (JOBLESS in extra),
-                "in_gross": comp * (placed and not beside) + card * card_in,
-                "beside_gross": comp * (placed and beside) + card * (not card_in)}}),
+                **gifts,
+                "in_gross": comp * (placed and not beside) + card * card_in + gifts["in_gross"],
+                "beside_gross": comp * (placed and beside) + card * (not card_in) + premium
+                + gifts["beside_gross"]}}),
         "62", "3", 0.4)
     if not cov["composition_ran"]:
         fail(f"{where}: {cov['composition_gate_reason']}")
         return out
-    open_practice = any(f["id"] == A.F10_PRACTICE_NOT_ESTABLISHABLE for f in findings)
+    open_practice = "".join(f["text"] for f in findings
+                            if f["id"] == A.F10_PRACTICE_NOT_ESTABLISHABLE)
     named = {r for held in cov["by_hand"].values() for r in held} | {
         r for key in A.STALE_CAP_BY_HAND for r in cov[key]}
     for r, income in true.items():
         found = [f for f in findings if f["row"] == r and f["id"] not in (
             A.I1_VERTICAL, A.B1_BELOW_MIN_WAGE, A.B5_INSURABLE_BELOW_MIN_WAGE)]
-        declared, held = rows[r - 2]["Осигурителен доход"], rows[r - 2][CARD]
+        row = rows[r - 2]
+        declared, held = row["Осигурителен доход"], A._figure(row[CARD])
         line = (f"{where}, row {r} of {'contract' if contract else 'accrued'} salary, card "
                 f"{'in' if card_in else 'beside'}{' and insured' if insured else ''}")
         if found and r not in wrong_at:
             fail(f"{line}: a correct row is accused - {found[0]['text']}")
         due = [f["due"] for f in found if f["due"] is not None]
-        given = (aside or {}).get(r, 0)
-        if r in wrong_at and due and min(abs(due[0] - min(v, cap)) for v in (
-                income, income - given)) > 0.02:
+        if r in wrong_at and due and abs(due[0] - min(income, cap)) > 0.02:
             fail(f"{line}: due is said to be {due[0]:.2f}, and is {income:.2f}")
-        # Of an unknown practice, only the card itself is not to be judged.
-        paid = A._figure(held)
-        benefits_open = open_practice and paid and (min(
-            abs(declared - v - x) for x in (0, paid, -paid) for v in (income, income - given))
-            < 0.02 or abs(declared - cap) < 0.01 and income + paid >= cap)
+        # Of an unknown practice, only the card or the premium itself is not to be judged.
+        shifts = [v for v in (held if A._NAMES["in_kind"] in open_practice else 0,
+                              (loose or {}).get(r, 0)) if v]
+        may_be = {sum(a * v for a, v in zip(signs, shifts))
+                  for signs in ((x, y) for x in (0, 1, -1) for y in (0, 1, -1))} if shifts else ()
+        benefits_open = any(abs(declared - income - x) < 0.02 for x in may_be) or bool(
+            may_be) and abs(declared - cap) < 0.01 and income + max(may_be) >= cap - A.TOL
         excused = benefits_open or any(
-            abs(declared - x) < 0.01 for x in (also_right or {}).get(r, ())) or bool(
-            given and abs(declared - income + given) < 0.02)
+            abs(declared - x) < 0.01 for x in (also_right or {}).get(r, ()))
         if r in for_a_person and r not in named:
             fail(f"{line}: {declared:.2f} declared for {income:.2f}, and no person is asked")
         if r in wrong_at and not found and r not in named and not excused:
             fail(f"{line}: {declared:.2f} declared for {income:.2f}, neither found nor named")
         out[f"{'wrong' if r in wrong_at else 'right'}, "
             f"{'contract' if contract else 'accrued'}"
-            f"{', not all said' if given or r in for_a_person or not placed else ''}: "
+            f"{', not all said' if r in unsaid or r in for_a_person or not placed else ''}: "
             + ("a finding with the due figure" if due else "a finding" if found else
                "named" if r in named else "not asked" if excused and r in wrong_at
                else "silent")] += 1
@@ -2918,9 +3028,11 @@ def run_payments_known(tmpdir, cases=200):
     drawn first as in run_known_income(), and with what that one does not draw: somebody who did
     not work a day - ill, in maternity or on unpaid leave - a figure declared at the cap in force
     for less, or at the other cap of the year, amounts written as text, zeros left blank, a net
-    before deductions that is there only for some, a benefit in `ignore` that is insured whole,
-    over the tax-free threshold or not at all, чл. 222, ал. 1 pay, чл. 224 pay that the mapping
-    does not place, and columns that the file does not have.
+    before deductions that is there only for some, up to three benefits under various names, each
+    insured whole, over the tax-free threshold or not at all, in БРУТО or beside it or not placed,
+    a health premium that shares the threshold with them, columns in `ignore` that are no
+    benefit, чл. 222, ал. 1 pay, чл. 224 pay that the mapping does not place, a БРУТО that holds
+    the leave twice or money in no column, and columns that the file does not have.
     """
     free = A.R.load_flat(A.SKILL_DIR)["social_expense_threshold_eur"]
     caps = {year: [A.R.for_period(A.SKILL_DIR, "max_insurable", *period) for period in periods]
@@ -2935,25 +3047,60 @@ def run_payments_known(tmpdir, cases=200):
             ("Обезщетение чл. 220", "Обезщетение без осиг. вноски", "Еднократна помощ"))
         file = (rng.random() < 0.6, rng.choice((1, -1)), night, aid, rng.random() < 0.25)
         contract, benefit = file[0], dict(insured=rng.random() < 0.5, card_in=rng.random() < 0.5)
-        mistake = rng.choice(list(MISTAKES))
-        insures = rng.choice((None, None, "out", "whole", "excess"))
-        part = {"whole": 60.00, "excess": round(60 - free, 2)}.get(insures, 0)
+        mistake = rng.choice(list(MISTAKES) + ["a benefit"] * 4)
+        how = {h: (rng.choice(("whole", "over", "out")), rng.choice(("in", "beside", "beside", "")))
+               for h in rng.sample(GIFTS, rng.choice((0, 0, 1, 1, 2, 3)))}
+        how = {h: (kind, "beside" if kind == "out" else place) for h, (kind, place) in how.items()}
+        premiums, premium_in = rng.random() < 0.35, rng.random() < 0.5
+        notes = rng.sample(sorted(NOTES), rng.choice((0, 1, 2)))
         with_jobless, placed = rng.random() < 0.3, rng.random() < 0.8
 
-        def one(name, income, stated=None, **more):
-            has = insures and rng.random() < 0.7
-            row = _known_person(rng, name, *file, income, income if stated is None else stated,
-                                **benefit, life=60.00 * bool(has), life_insured=part * bool(has),
-                                **more)
-            return row, income
+        def benefits(work=True):
+            """({header: amount}, what is insured of them, what the premium adds or would, what
+            of them is in БРУТО), in this file's ways."""
+            given = {h: rng.choice((0, 20.00, 60.00, round(rng.uniform(5, 120), 2))) for h in how}
+            given[DZO] = rng.choice((0, 20.00, 50.00)) if premiums and work else 0
+            whole = sum(v for h, v in given.items() if how.get(h, "-")[0] == "whole")
+            shared = sum(v for h, v in given.items() if how.get(h, "-")[0] == "over")
+            adds = max(0, shared + given[DZO] - free) - max(0, shared - free)
+            return (given, round(whole + max(0, shared - free) + premium_in * adds, 2),
+                    round(adds, 2), sum(v for h, v in given.items() if how.get(h, "--")[1] == "in"))
+
+        def one(name, income, stated=None, wrong_by_benefit=False, **more):
+            """One person, and what is to be known of the row."""
+            given, part, adds, in_ = benefits()
+            stated = income if stated is None else stated
+            if wrong_by_benefit:        # left out, whole, one that is not insured, each its own
+                over = [v for h, v in given.items() if how.get(h, "-")[0] == "over"]
+                stated = round(stated + rng.choice((
+                    -part, sum(over) - max(0, sum(over) - free),
+                    sum(v for h, v in given.items() if how.get(h, "-")[0] == "out"),
+                    sum(max(0, v - free) for v in over) - max(0, sum(over) - free))), 2)
+            row = _known_person(rng, name, *file, income, stated, **benefit, given=given,
+                                given_insured=part, given_in=in_, **more)
+            row.update({h: rng.choice((0, NOTES[h])) for h in notes})
+            both = given[DZO] and any(v for h, v in given.items() if how.get(h, "-")[0] == "over")
+            return row, income, dict(
+                premium=adds, both=both, over_columns=round(row["БРУТО"] - in_ - row[aid] - (
+                    benefit["card_in"] * row[CARD]) - (0 if file[4] else row[COMP]) - sum(
+                        row[h] for h in (night, "Основна за отработеното", "Клас сума",
+                                         "Платен отпуск")), 2),
+                unplaced=any(v and how[h][1] == "" for h, v in given.items() if h in how))
 
         people = [one(f"Лице {n}", round(rng.uniform(900, 2000), 2))
                   for n in range(rng.choice((2, 4, 6)))]
-        people.append(one("Лице Y", round(rng.uniform(900, 2000), 2), mistake=mistake))
+        people.append(one("Лице Y", round(rng.uniform(900, 2000), 2), **(
+            dict(wrong_by_benefit=True) if mistake == "a benefit" else dict(mistake=mistake))))
         people.append(one("Лице X", round(last + rng.uniform(3, 900), 2), last))
         people.append(one("Лице C", round(rng.choice((
             rng.uniform(900, cap), rng.uniform(cap - 70, cap), rng.uniform(cap, cap + 70),
             rng.uniform(cap, cap + 500))), 2), cap))
+        # A БРУТО that is wrong itself, and the cap declared for less, or one under it. In a file
+        # of accrued pay without a deduction for absence, which is in no column that the mapping
+        # reads: as large as the leave that is there twice, the two mistakes are none.
+        people.append(one("Лице H", round(rng.uniform(1300, cap - 100), 2), rng.choice((
+            cap, cap, cap - 1)), there=not contract, hidden=rng.choice((
+                None, round(rng.uniform(300, 1200), 2)))))
         if with_jobless:
             low, pay = round(rng.uniform(900, 2000), 2), round(rng.uniform(900, 2500), 2)
             people.append(one("Лице P", low, rng.choice((low, min(round(low + pay, 2), cap))),
@@ -2963,24 +3110,35 @@ def run_payments_known(tmpdir, cases=200):
         salary = round(rng.uniform(900, 2200), 2)
         sick = round(rng.uniform(40, 200), 2) if kind == "ill" else 0
         card, aid_paid = rng.choice((0, 30.00)), rng.choice((0, 0, 250.00))
+        given, part, _, in_ = benefits(work=False)
         shown = salary if contract else 0
-        gone = _y2027_row("Лице Z", round(sick + aid_paid + benefit["card_in"] * card, 2),
-                          round(rng.choice((sick, sick, 0, salary, salary + sick)), 2), card=card)
+        gone = _y2027_row("Лице Z", round(sick + aid_paid + benefit["card_in"] * card + in_, 2),
+                          round(rng.choice((sick, sick, 0, salary, salary + sick, sick + part)), 2),
+                          card=card)
         gone.update({"Отраб. дни": 0, "Основна за отработеното": shown,
                      "Болнични (работодател)": sick, night: 0, aid: aid_paid,
                      "Дни болничен": 20 if kind == "ill" else 0,
-                     "Дни майчинство": 20 if kind == "maternity" else 0, LIFE: 0, JOBLESS: 0})
-        people.append((gone, sick))
+                     "Дни майчинство": 20 if kind == "maternity" else 0, JOBLESS: 0, **given,
+                     **dict.fromkeys(notes, 0)})
+        people.append((gone, sick, dict(premium=0, both=False, over_columns=0, unplaced=any(
+            v and how[h][1] == "" for h, v in given.items() if h in how))))
         rng.shuffle(people)
-        rows = [row for row, _ in people]
-        true = {r: income for r, (_, income) in enumerate(people, start=2)}
+        rows = [row for row, _, _ in people]
+        true = {r: income for r, (_, income, _) in enumerate(people, start=2)}
+        about = {r: known for r, (_, _, known) in enumerate(people, start=2)}
         wrong_at = {r for r, income in true.items() if abs(
             rows[r - 2]["Осигурителен доход"] - min(income, cap)) > A.TOL + 0.001}
-        # A benefit makes no income by itself (чл. 6, ал. 2 КСО), and a file that insures it all
-        # the same is asked about its practice, not about this row.
+        # A benefit makes no income by itself (чл. 6, ал. 2 КСО), and a file that insures the card
+        # all the same is asked about its practice, not about this row.
         away = 2 + rows.index(gone)
+        also_right = {away: (sick + card,)}
+        # Money in no column on a contract salary that was not all earned: as long as БРУТО stays
+        # under the columns it reads as pay, and a cap that it reaches is one.
+        for r, row in enumerate(rows, start=2):
+            if row["Име"] == "Лице H" and contract and about[r]["over_columns"] <= A.TOL:
+                also_right[r] = (cap,)
         money = (night, aid, CARD, COMP, "Платен отпуск", "Клас сума", "Болнични (работодател)",
-                 "Основна за отработеното")
+                 "Основна за отработеното", *how, *([DZO] * premiums))
         as_text, blank, bare = rng.random() < 0.5, rng.random() < 0.5, rng.random() < 0.5
         for row in rows:
             if bare and rng.random() < 0.5:
@@ -2990,26 +3148,37 @@ def run_payments_known(tmpdir, cases=200):
                     row[h] = None
                 elif as_text and h != "ДДФЛ" and row[h] and rng.random() < 0.3:
                     row[h] = f"{row[h]:,.2f}".replace(",", " ").replace(".", ",")
-        drop = [h for h in (CARD, COMP, "Доброволно здравно осигуряване (премия)", "Бонус",
-                            "Клас сума", "Болнични (работодател)")
+        drop = [h for h in (CARD, COMP, DZO, "Бонус", "Клас сума", "Болнични (работодател)")
                 if rng.random() < 0.7 and not any(row.get(h) for row in rows)]
-        extra = (night, aid, CUT, LATE, COST, ADVANCE, *FUND) + (LIFE,) * bool(insures) + (
+        extra = (night, aid, CUT, LATE, COST, ADVANCE, *FUND, *how, *notes) + (
             JOBLESS,) * with_jobless
+        # Whether the premium is insured shows from the rows that have it and no other benefit
+        # under the same threshold: with fewer than three of them, or where they say no, a row
+        # with both is right either way.
+        sure = premium_in and sum(k["premium"] > 0 and not k["both"] for k in about.values()) > 6
         got = _judge_payments(
-            tmpdir, f"{year} payments known, case {seed}, mistake {mistake}, {kind}", rows, true,
-            wrong_at, file, **benefit, extra=extra, cap=cap, drop=drop,
-            also_right={away: (sick + card,)}, title="09.2026" if year == 2026 else "01.2027",
-            aside={r: part for r, row in enumerate(rows, start=2) if row[LIFE]}, placed=placed,
-            for_a_person=[r for r, row in enumerate(rows, start=2) if row[JOBLESS]])
+            tmpdir, f"{year} payments known, case {seed}, mistake {mistake}, {kind}, {how}", rows,
+            true, wrong_at, file, **benefit, extra=extra, cap=cap, drop=drop,
+            also_right=also_right, title="09.2026" if year == 2026 else "01.2027",
+            loose={r: 0 if sure else k["premium"] for r, k in about.items()}, placed=placed,
+            unsaid=[r for r, k in about.items() if k["unplaced"]],
+            for_a_person=[r for r, row in enumerate(rows, start=2) if row.get(JOBLESS)],
+            gifts={"insured_whole": [h for h, (k, _) in how.items() if k == "whole"],
+                   "insured_over_threshold": [h for h, (k, _) in how.items() if k == "over"],
+                   **{f"{side}_gross": [h for h, (k, place) in how.items()
+                                        if place == side and k != "out"]
+                      for side in ("in", "beside")}})
         seen.update(got)
         kinds.update({kind: 1, "text": as_text, "blank": blank, "dropped": bool(drop),
                       "no subtotal": bare, "чл. 222, ал. 1": with_jobless, "not placed": not placed,
-                      f"a benefit insured {insures}": 1})
+                      "a premium": premiums, "a note": bool(notes), "two benefits": len(how) > 1,
+                      **{f"insured: {k}": 1 for k, _ in how.values()},
+                      **{f"stands: {place or 'not said'}": 1 for _, place in how.values()}})
     right = sum(v for k, v in seen.items() if k.startswith("right, contract:"))
     if seen["right, contract: named"] > right / 25:
         fail(f"payments known: {seen['right, contract: named']} of {right} correct rows of a "
              f"contract salary left to a person")
-    if min(kinds.values()) < cases / 10 or len(kinds) != 13:
+    if min(kinds.values()) < cases / 12 or len(kinds) != 18:
         fail(f"payments known: the draw has gone one-sided - {dict(kinds)}")
     print(f"ok   {cases} sheets of both years with the payments listed -> "
           f"{dict(sorted(seen.items()))}")

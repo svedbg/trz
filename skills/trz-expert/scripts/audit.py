@@ -97,7 +97,8 @@ What is covered, and why the rest of each group is not:
   `ignore`, and every payment in БРУТО that is no concept under `payments`; without one, a
   real file's incidental columns will commonly block this pass entirely, safely, rather than
   wrongly. With `payments` filled in, a row has one income - its columns, or its БРУТО where
-  „Основна“ is the contract salary - or is left to a person, see settled_income().
+  „Основна“ is the contract salary, and the benefits that the company says it insures - or is
+  left to a person, see settled_income().
 
   F10_in_kind_asymmetry and F10_excess_asymmetry are **partial**: the same two ids
   can also be raised from the TAXABLE base's side (a different composition, over the
@@ -208,20 +209,6 @@ COUNTS_YEARS = re.compile(r"годин|\bгод\b|\(г\.?\)|месец", re.I)
 NOT_PAY = re.compile(r"вноск|осиг|тзпб|дзпо|пенси|безработиц|\b(?:доо|упф|ппф|зо|озм)\b"
                      r"|\bданък|\bддфл\b|\bставк|\bкоеф|%"
                      r"|№|\bномер|\bкод\b|\bдни\b|\bчас(?:а|ове)?\b|\bгодин", re.I)
-# Nor can these be a benefit that the file insures: money taken off, and the pay of one day. The
-# deduction for absence is what a contract salary insured whole is over the income by.
-NOT_GIVEN = re.compile(r"удръж|отсъств|закъсн|самоотл|аванс|запор|неплатен"
-                       r"|дневн[оа]\b|\bдневен\b|\bдневни\W+ставк", re.I)
-# These can, whatever word of NOT_PAY is in the name: a voluntary pension is no contribution of
-# the law's, which „задължително“ and the names of its funds are.
-VOLUNTARY = re.compile(r"^(?!.*(?:задълж|дзпо|\b[уп]пф\b)).*(?:доброволн|живот|застрахов"
-                       r"|\bдп[оф]\b|\bдзо\b|\bдоп\w*\W+пенс)", re.I)
-
-
-def may_be_given(header):
-    """Whether a column that the mapping leaves in `ignore` may hold a benefit."""
-    return not NOT_GIVEN.search(header) and bool(
-        VOLUNTARY.search(header) or not NOT_PAY.search(header))
 
 
 def is_amount(concept, header, mapping=None):
@@ -251,6 +238,7 @@ COMPOSITION_CONCEPTS = ("основна", "клас", "бонус", "плате�
 ALWAYS_NEEDED = ("основна", "осиг. доход")
 CHILD_RELIEF = ("облекчение деца", "облекчение дете с увреждане")
 CONTESTED = ("in_kind", "excess")
+PREMIUM = "доброволно здравно осиг. премия"
 # The rows at an earlier year's cap whose accruals are not shown to be their income: named for
 # a manual check, named with the columns that decide it, right to the cent with them, and
 # named because БРУТО closes with the declared income as well.
@@ -270,6 +258,13 @@ NOT_PLACED = ("описът не казва дали обезщетението 
 PENSION_PAY = (
     "върху „{}“ според описа се дължат само вноските за „Пенсии“ и ДЗПО (чл. 9, ал. 3, т. 5 и "
     "ал. 5 КСО), а върху останалото — всички: доходът за едните и за другите е различен")
+NO_THRESHOLD = "няма необлагаем праг за придобивките в references/stavki/"
+OWN_THRESHOLD = (
+    "осигурителният доход се получава, ако необлагаемият праг се приспадне от всяка придобивка "
+    "поотделно, а той е един за лицето (stavki/socialni-razhodi.md)")
+BENEFIT_ALONE = (
+    "лицето няма начисления за труд, а е осигурено върху придобивка: сама по себе си тя не "
+    "създава осигурителен доход (чл. 6, ал. 2 КСО)")
 NO_COMBINATION = ("осигурителният доход не се получава нито с придобивката на реда, нито без "
                   "нея, а дали файлът я осигурява, не се вижда")
 _NAMES = {"in_kind": "доходът в натура", "excess": "превишението над необлагаемия праг",
@@ -690,7 +685,7 @@ class Sheet:
         self.ws, self.s, self.name, self.known = ws, s, s["name"], s["known"]
         self.mapping, self.flat = mapping, flat
         self.tax_rate = flat.get("tax_rate_pct")
-        self.tax_free = flat.get("social_expense_threshold_eur") or 0
+        self.tax_free = flat.get("social_expense_threshold_eur")
         self.declared_tzpb = tzpb if tzpb is not None else mapping.tzpb
         self.rows = range(s["first_row"], last + 1)
         self.findings = []
@@ -711,13 +706,14 @@ class Sheet:
         self.at_least = set()   # those of them whose income is only a floor
         self.at_cap_b4 = {}     # row -> index in `findings` of its B4 over this period's cap,
         self.other_cap = set()  # or, for these rows, exactly at another period's
-        self.not_insured = set()    # the columns in `ignore` that left_uninsured() names
 
         self._read_thresholds()
         self._read_norms()
         self._read_net()
         self._read_payments()
         self.own = {r: self.income_of(r) for r in self.rows}
+        self.benefit = {r: self.insured_benefits(r) if self.work_in(r) > 0 else 0
+                        for r in self.rows}
         # The rows with leave or sick pay say whether „Основна“ is what was earned. Where most
         # of them do not close, the company has ticked the wrong word, or БРУТО is wrong all
         # over: nobody is accused on the strength of that word.
@@ -852,6 +848,9 @@ class Sheet:
         self.free = self.s["payments"][PF.WITHOUT] + [
             self.known[c] for c, place in self.placed.items()
             if place in (PF.WITHOUT, PF.IN_GROSS)]
+        # And the other benefits that it insures, wherever they stand.
+        self.whole, self.over = (self.s["insured"][k] for k in PF.INSURED_LISTS)
+        self.free += [m for m in self.whole + self.over if m["place"] == PF.IN_GROSS]
         self.doubtful = self.s["doubtful"]
         self.ignored = self._headers(self.mapping.ignored)
 
@@ -917,6 +916,28 @@ class Sheet:
     def paid(self, columns, r):
         return round(sum(self.figure(m["col"], r) for m in columns), 2)
 
+    def insured_benefits(self, r):
+        """What the income of somebody who worked holds of the benefits that the company says it
+        insures. The tax-free threshold is one for the person (stavki/socialni-razhodi.md)."""
+        return round(self.paid(self.whole, r)
+                     + max(0, self.paid(self.over, r) - (self.tax_free or 0)), 2)
+
+    def threshold_for_each(self, r):
+        """The same with a threshold for each of them, and how much of the health premium is
+        over one of its own."""
+        def over(amounts):
+            return round(sum(max(0, v - (self.tax_free or 0)) for v in amounts), 2)
+        return (round(self.paid(self.whole, r) + over(self.figure(m["col"], r)
+                                                      for m in self.over), 2),
+                over([self.money(PREMIUM, r)]))
+
+    def work_in(self, r):
+        """The row's pay for work: what it earned but for the employer's sick pay. A benefit
+        beside none of it makes no income (чл. 6, ал. 2 КСО)."""
+        own = self.own[r]
+        return round((own.amount if own and own.source == "gross" else self.accrued(r))
+                     - self.money("болнични", r), 2)
+
     def gross(self, r):
         """БРУТО without what the mapping says is in it and is no pay."""
         v = self.cell("бруто", r)
@@ -929,7 +950,8 @@ class Sheet:
         """What БРУТО may hold or not, for all the mapping says: (чл. 224, benefits)."""
         read = [(c, 0 if self.placed.get(c) or c not in self.known else
                  self.figure(self.known[c]["col"], r)) for c in PF.PLACED]
-        return read[0][1], read[1:]
+        return read[0][1], read[1:] + [(m["header"], self.figure(m["col"], r))
+                                       for m in self.whole + self.over if not m["place"]]
 
     def least_gross(self, r):
         """gross() without that: what of it is pay for certain."""
@@ -971,7 +993,7 @@ class Sheet:
         """The headers of the row's cells that an income has to be read from and cannot be. A
         payment may be text that says a number, and БРУТО and what the net is made of may not:
         the net check reads numbers alone."""
-        pay = self.owing + self.free + self.pension + [
+        pay = self.owing + self.free + self.pension + self.whole + self.over + [
             self.known[c] for c in ALWAYS_INSURABLE + PF.PLACED if c in self.known]
         chain = [self.known[c] for c in ("бруто", "лични вноски", "данък", (
             "нето" if self.no_subtotal(r) else "нето преди удръжки")) if c in self.known]
@@ -1009,6 +1031,8 @@ class Sheet:
             why = f"„{asked[0]['header']}“ е в `{asked[0]['list']}`, а {asked[0]['why']}"
         elif pension:
             why = PENSION_PAY.format(pension[0]["header"])
+        elif self.tax_free is None and self.paid(self.over, r):
+            why = NO_THRESHOLD
         if why:
             return Income(None, None, False, why)
         days = self.cell("отработени дни", r)
@@ -1046,75 +1070,6 @@ class Sheet:
         return names and (
             f"доходът се получава точно без {' или '.join(dict.fromkeys(names))}, което "
             f"описът оставя в `ignore`. Ако е плащане в БРУТО, мястото му е в `payments`")
-
-    def given_aside(self, r):
-        """[(header, amount)] of what the row has in `ignore` and may be a benefit."""
-        return [(h, abs(v)) for h, v in ((h, self.figure(c, r)) for c, h in self.ignored)
-                if v and may_be_given(h)]
-
-    def insured_parts(self, r, benefits):
-        """{amount: its name} of what a file may insure of these benefits: all of them, or what
-        is over the tax-free threshold, which may be one for each or one for all of them and the
-        health premium (stavki/socialni-razhodi.md leaves the reading to the company)."""
-        names, total = " и ".join(f"„{h}“" for h, _ in benefits), sum(v for _, v in benefits)
-        over = [total - n * self.tax_free for n in range(1, len(benefits) + 1)]
-        premium = self.money("доброволно здравно осиг. премия", r)
-        if premium < self.tax_free:
-            over.append(total + premium - self.tax_free)
-        return {round(v, 2): f"превишението над необлагаемия праг на {names}"
-                for v in over if v > TOL} | {round(total, 2): names}
-
-    def insured_aside(self, r, incomes, stated):
-        """The same where they are all that the declared income is over by: a benefit that is
-        neither a card nor a health premium has no place in the mapping, and may be insured.
-        A declared cap says only that the income gets there, and then so is every benefit that
-        the other rows do not show to be left out. What is as large as the pay is a total."""
-        given = self.given_aside(r)
-        if stated >= self.max_insurable - TOL:
-            given = [(h, v) for h, v in given if h not in self.not_insured and v < max(incomes)]
-            total = sum(v for _, v in given)
-            return any(x < self.max_insurable - TOL <= x + total for x in incomes) and (
-                f"{' и '.join(f'„{h}“' for h, _ in given)}, което описът оставя в `ignore`, вдига "
-                f"дохода до тавана. Ако е придобивка, която дружеството осигурява, дължи се "
-                f"таванът")
-        parts = [part for n in (1, 2) for way in combinations(given, n)
-                 for part in self.insured_parts(r, way).items()]
-        names = [name for v, name in parts
-                 if any(abs(round(x + v, 2) - stated) <= TOL for x in incomes)]
-        if names or self.own[r].closes or self.own[r].source == "gross":
-            return names and (
-                f"осигурителният доход е по-голям точно с {' или с '.join(dict.fromkeys(names))}, "
-                f"което описът оставя в `ignore`. Ако е придобивка, която дружеството осигурява, "
-                f"редът е верен")
-        # Accrued pay that is over its БРУТО: a deduction for absence has a column of its own in
-        # some files, and then the income is less that one and more the benefit.
-        both = [(less, name) for less, w, _ in self.set_aside(r) for v, name in parts
-                if not any(f"„{h}“" in less and f"„{h}“" in name for h, _ in given)
-                and any(abs(round(x - w + v, 2) - stated) <= TOL for x in incomes)]
-        return both and (
-            f"доходът се получава точно без {both[0][0]} и с {both[0][1]}, които описът оставя в "
-            f"`ignore`. Ако първото се вади от начисленото, а второто е придобивка, която "
-            f"дружеството осигурява, редът е верен")
-
-    def left_uninsured(self, rows):
-        """The columns in `ignore` that the file does not insure, benefit or not: two thirds of
-        three rows or more are right without them. A row that is a person's does not say, nor one
-        without work, which no benefit gives an income (чл. 6, ал. 2 КСО), nor an amount that is
-        all under the tax-free threshold."""
-        votes = {}
-        for x in rows:
-            own = self.own[x["row"]]
-            if x["no_work"] or not own or own.source is None:
-                continue
-            incomes = [round(x["base"] + x["el"]["sick_pay"] + v, 2)
-                       for _, v in _subsets([(k, x["el"][k]) for k in CONTESTED])]
-            without = any(abs(v - x["stated"]) <= TOL for v in incomes)
-            for h, v in self.given_aside(x["row"]):
-                if v > self.tax_free and (without or any(
-                        abs(round(y + part, 2) - x["stated"]) <= TOL for y in incomes
-                        for part in self.insured_parts(x["row"], [(h, v)]))):
-                    votes.setdefault(h, []).append(without)
-        return {h for h, said in votes.items() if len(said) >= 3 and _mostly(said)}
 
     def wrong_gross(self, x, incomes):
         """The same where the declared income may be right and the fault is elsewhere (K1): money
@@ -1231,7 +1186,8 @@ class Sheet:
     def check_stale_cap(self, r, osig):
         """The other half of B4: a row at an earlier year's cap. What it says of the income goes
         to `stale_rows`; a row whose income the sheet does not show is for a person."""
-        pay, bruto = self.accrued(r), self.gross(r)
+        pay, bruto, benefit = self.accrued(r), self.gross(r), self.benefit[r]
+        osig -= benefit             # what of the declared figure is pay
         comp_224, benefits = self.outside_gross(r)
         apart = self.paid_in(self.unread + self.ignored, r, bruto)
         shown = row_income(pay, comp_224, benefits, [
@@ -1251,7 +1207,7 @@ class Sheet:
         elif shown and shown[0] > osig + TOL and either:
             # Right if a part of „Основна“ was not earned, wrong if all of it was.
             self.cov["stale_cap_either"][r] = (
-                shown[0], [[h for h, _ in way] for way in either.values()])
+                round(shown[0] + benefit, 2), [[h for h, _ in way] for way in either.values()])
         elif shown is None:
             # Not its income - unless nothing on the sheet reaches the old cap,
             # in БРУТО or in a column of either kind, and there is no question.
@@ -1276,7 +1232,7 @@ class Sheet:
             if least < pay:
                 self.at_least.add(r)
                 pay = least
-            self.stale_rows[r] = (pay, None)
+            self.stale_rows[r] = (round(pay + benefit, 2), None)
         else:
             # What the mapping leaves aside proves no income, and may be some.
             _, ways = row_income(pay, comp_224, benefits, apart, bruto)
@@ -1288,8 +1244,9 @@ class Sheet:
     def settle_old_cap(self, r, pay, bruto, osig):
         """A row at an earlier year's cap whose income income_of() has worked out, or has
         said why it is not known. Of an income that is not over that cap there is nothing
-        to say here: what it is short or over is F1, in the second pass."""
-        income = self.own[r]
+        to say here: what it is short or over is F1, in the second pass. `osig` is the cap
+        without the benefits that the company insures."""
+        income, benefit = self.own[r], self.benefit[r]
         if income.source is None:
             if max(pay, bruto or 0) > osig + TOL:
                 self.cov["stale_cap_unsettled"].append(r)
@@ -1301,7 +1258,7 @@ class Sheet:
                 self.cov["stale_cap_unsettled"].append(r)
                 self.by_hand(NOT_PLACED, r)
             else:
-                self.stale_rows[r] = (pay, None)
+                self.stale_rows[r] = (round(pay + benefit, 2), None)
         elif income.source == "columns":
             # What was earned, by the mapping, and БРУТО does not agree with it.
             if pay > osig + TOL and self.denied:
@@ -1309,7 +1266,8 @@ class Sheet:
                 self.by_hand(NOT_CLOSED_ANYWHERE, r)
             elif min(pay, self.least_gross(r)) > osig + TOL:
                 self.at_least.add(r)
-                self.stale_rows[r] = (min(pay, self.least_gross(r)), self.disagree(r))
+                self.stale_rows[r] = (round(min(pay, self.least_gross(r)) + benefit, 2),
+                                      self.disagree(r))
             elif pay > osig + TOL:
                 self.cov["stale_cap_unsettled"].append(r)
                 self.by_hand(NOT_CLOSED, r)
@@ -1325,7 +1283,7 @@ class Sheet:
             least = min([income.amount] + [
                 x for x in (round(income.amount - v, 2) for _, v, no_pay in self.set_aside(r)
                             if not no_pay) if x > osig + TOL])
-            self.stale_rows[r] = (least, FROM_GROSS + (
+            self.stale_rows[r] = (round(least + benefit, 2), FROM_GROSS + (
                 ", и без сума от `ignore`, която може да е такова плащане"
                 if least < income.amount else "") + WHOLE_GROSS)
         elif abs(income.amount - osig) <= TOL:
@@ -1414,7 +1372,7 @@ class Sheet:
         if self.cov["stale_cap_check"]:
             self.cov["stale_cap_check"] = "full"
         rows = [x for x in map(self.composed, self.rows) if x]
-        practice, self.not_insured = self.practice_of(rows), self.left_uninsured(rows)
+        practice = self.practice_of(rows)
         for x in rows:
             self.check_income(x, practice)
 
@@ -1446,9 +1404,11 @@ class Sheet:
 
     def composed(self, r):
         """The row as the composition reads it, None where it declares no insurable income:
-        `base` is its pay for work, `el` what else its income may be made of, `columns` what
-        the accrual columns give, and `inside` the contested elements it holds, where only one
-        choice of them gives the declared figure."""
+        `base` is its pay for work with the benefits that the company insures, `el` what else its
+        income may be made of, `columns` what the accrual columns give, and `inside` the contested
+        elements it holds, where only one choice of them gives the declared figure. `shared`
+        says that the health premium and other benefits are under one threshold: which of them is
+        over it does not show, so the row says nothing of what the file does with a premium."""
         stated = self.cell("осиг. доход", r)
         if stated is None:
             self.cov["composition_rows_skipped_no_value"] += 1
@@ -1457,16 +1417,19 @@ class Sheet:
             "основна", "клас", "бонус", "платен отпуск")), 0.0) + self.paid(self.owing, r), 2)
         el = dict(in_kind=self.money("карта работодател", r), excess=0.0,
                   sick_pay=self.money("болнични", r), comp_224=self.money(PF.COMPENSATION_224, r))
-        premium = self.money("доброволно здравно осиг. премия", r)
-        threshold = self.flat.get("social_expense_threshold_eur")
-        if premium and threshold is not None:
-            el["excess"] = round(max(0.0, premium - threshold), 2)
+        premium, others = self.money(PREMIUM, r), self.paid(self.over, r)
+        if self.tax_free is not None:
+            # What the premium adds to what is over the threshold already.
+            el["excess"] = round(max(0.0, premium + others - self.tax_free)
+                                 - max(0.0, others - self.tax_free), 2)
         own = self.own[r]
         if own and own.source == "gross":
             # The employer's sick pay is in БРУТО and has its own place in `el`.
             base = round(own.amount - el["sick_pay"], 2)
         at_cap = any(abs(stated - c) < 0.005 for c in [self.max_insurable] + self.other_caps)
         no_work = base <= 0
+        base = round(base + self.benefit[r], 2)
+        columns = round(columns + self.benefit[r], 2)
         inside = None
         if not at_cap and not no_work and not (own and own.source is None):
             matches = [names for names, v in _subsets([(k, el[k]) for k in CONTESTED])
@@ -1474,13 +1437,14 @@ class Sheet:
             if len(matches) == 1:
                 inside = matches[0]
         return dict(row=r, base=base, el=el, columns=columns, stated=stated, at_cap=at_cap,
-                    no_work=no_work, inside=inside)
+                    no_work=no_work, inside=inside, shared=bool(premium and others))
 
     def practice_of(self, rows):
         """{contested element: whether the file insures it, None where that is not known}."""
         practice = {}
         for k in CONTESTED:
-            sample = [k in x["inside"] for x in rows if x["inside"] is not None and x["el"][k]]
+            sample = [k in x["inside"] for x in rows if x["inside"] is not None and x["el"][k]
+                      and not (k == "excess" and x["shared"])]
             practice[k] = _mostly(sample) if len(sample) >= 3 else None
             if practice[k] is None and any(x["el"][k] for x in rows):
                 self.add(F10_PRACTICE_NOT_ESTABLISHABLE, None,
@@ -1497,6 +1461,8 @@ class Sheet:
             return
         reached = x["at_cap"] and (self.reaches_cap(x, practice) if own else (True, True))
         if reached and all(reached):
+            if own and r in self.at_cap_b4 and not all(self.reaches_cap(x, practice, True)):
+                self.findings[self.at_cap_b4[r]]["due"] = None      # see recheck_cap()
             self.cov["composition_rows_skipped_at_cap"] += 1
             return                          # B4 already covers the cap
         if any(r in self.cov[k] for k in STALE_CAP_BY_HAND):
@@ -1511,6 +1477,8 @@ class Sheet:
             # The income is the employer's sick pay, and a benefit alone makes none (чл. 6, ал. 2
             # КСО). A file that insures it all the same is not what this check is about.
             practice = dict.fromkeys(CONTESTED)
+        elif x["shared"] and not practice["excess"]:
+            practice = dict(practice, excess=None)      # the others may be over it for it
         by_columns = own is None or own.closes
         clear = not any(el[k] and practice[k] is None for k in CONTESTED)
         allowed = {k for k in CONTESTED if practice[k] and el[k]}
@@ -1558,22 +1526,23 @@ class Sheet:
                               f"комбинация от спорните елементи го достига без "
                               f"него")
 
-    def reaches_cap(self, x, practice):
+    def reaches_cap(self, x, practice, certain=False):
         """Whether the row's income can be this period's cap, which it is declared at, with every
-        benefit that the file is not known to leave out: one answer for each reading of the
-        income. Accrued pay that is not its БРУТО has two. Of an income that the mapping leaves
-        open only the least counts, with the benefits that the file is known to insure: the row
-        is a person's, with the reason, unless even that gets there. A cap of another period is
-        no cap to be reached, unless it is over this one's."""
+        benefit that the file is not known to leave out - `certain` counts only those that it is
+        known to insure, and then it has to be the cap: one answer for each reading of the
+        income. Accrued pay that is not its БРУТО has two. An income that the mapping leaves open
+        reaches nothing: how little it may be depends on what is not known of it, so the row is a
+        person's, with the reason. A cap of another period is no cap to be reached, unless it is
+        over this one's."""
         r, own = x["row"], self.own[x["row"]]
-        if r in self.other_cap:
+        if r in self.other_cap or own.source is None:
             return False, False
-        least = own.source is None
-        readings = (self.least_income(r) if least else own.amount,) * 2
+        readings = (own.amount,) * 2
         if own.source == "columns" and (not own.closes or self.closes_beside(r)):
             readings = self.least_gross(r), own.amount
-        benefits = sum(x["el"][k] for k in CONTESTED
-                       if practice[k] or practice[k] is None and not least)
+        benefits = self.benefit[r] + sum(x["el"][k] for k in CONTESTED if (
+            practice[k] if certain else
+            practice[k] is not False or k == "excess" and x["shared"]))
         cap = min(x["stated"], self.max_insurable)
         return tuple(v + benefits >= cap - TOL for v in readings)
 
@@ -1585,15 +1554,6 @@ class Sheet:
         comp_224 = self.outside_gross(r)[0]
         return comp_224 if abs(round(self.gross(r) - self.own[r].amount, 2)) <= TOL and any(
             abs(v - comp_224) <= TOL for _, v, _ in self.set_aside(r)) else 0
-
-    def least_income(self, r):
-        """The least that the row may have earned: БРУТО or the columns, whichever is less, and
-        neither with an amount that may owe nothing."""
-        if self.gross(r) is None:
-            return 0
-        asked = self.paid([m for m in self.doubtful if m["list"] == PF.WITH], r)
-        return round(min(self.least_gross(r) - self.paid(self.pension, r),
-                         self.accrued(r)) - asked, 2)
 
     def count_row(self, r):
         self.cov["composition_rows_evaluated"] += 1
@@ -1612,12 +1572,15 @@ class Sheet:
             return NOT_PLACED
         if any(abs(v - stated) <= TOL for v in possible):
             return NOT_CLOSED if not by_columns and own.source == "columns" else None
+        others, why = self.other_benefits(x, possible)
+        if any(abs(v - stated) <= TOL for v in others):
+            return why
         # Before a row whose columns are not its БРУТО is accused, or one that a contract
         # salary closes only because such an amount is as large as what was not earned:
         # what the mapping has left aside may be all that is wrong, and it is the mapping.
-        why = self.insured_aside(r, possible, stated)
+        why, possible = None, possible + others
         if not by_columns or self.mapping.base_salary == PF.CONTRACT:
-            why = why or self.missed_payment(r, possible, stated)
+            why = self.missed_payment(r, possible, stated)
         if not by_columns:
             why = why or (NOT_CLOSED_ANYWHERE if self.denied else
                           self.wrong_gross(x, possible))
@@ -1629,6 +1592,18 @@ class Sheet:
             return NO_COMBINATION
         return None
 
+    def other_benefits(self, x, incomes):
+        """(`incomes` with the benefits that the company insures counted in another way than this
+        script does, why a person has to look at a row that declares one of them)."""
+        r, counted = x["row"], self.benefit[x["row"]]
+        if x["no_work"]:
+            shifts, why = [self.insured_benefits(r)], BENEFIT_ALONE
+        else:
+            each, premium = self.threshold_for_each(r)
+            shifts, why = [each - counted, each - counted + premium - x["el"]["excess"]], (
+                OWN_THRESHOLD)
+        return [round(v + shift, 2) for v in incomes for shift in shifts], why
+
     def recheck_cap(self, x, expected, clear, by_columns):
         """Declared over the cap or at another period's, on a row whose own income may not reach
         this one's: B4 named the cap as the due figure before the composition was known."""
@@ -1639,7 +1614,8 @@ class Sheet:
             return
         # The cap is due only if the income reaches it: whether a benefit lifts it there
         # is not known, or the columns do and БРУТО does not.
-        reached = due if by_columns or own.source == "gross" else min(due, self.least_gross(r))
+        reached = due if by_columns or own.source == "gross" else min(
+            due, self.least_gross(r) + self.benefit[r])
         if own and reached < cap - TOL:
             self.findings[at]["due"] = None
         if clear and due < cap - TOL:
@@ -1689,11 +1665,28 @@ class Sheet:
             elif not by_columns:
                 text += (f". „Основна“ според описа е начислената, но колоните не "
                          f"дават БРУТО ({self.gross(r):.2f}) — провери и него (K1)")
+            if own:
+                text += self.about_benefits(r, stated, expected)
             if not own and not row_income(self.accrued(r), *self.outside_gross(r), [],
                                           self.gross(r)):
                 self.cov["payments_would_help"] = True
             self.add(F1_INSURABLE_UNEXPLAINED, r, stated=stated,
                      due=due if by_columns else None, text=text)
+
+
+    def about_benefits(self, r, stated, expected):
+        """What a finding says of the benefits: how much of the figure they are by the mapping,
+        and that one it has left in `ignore` is all that the row is over by."""
+        said = "" if not self.benefit[r] else (
+            f". От дължимия доход {self.benefit[r]:.2f} са придобивки, които дружеството "
+            f"осигурява според описа" + (", а декларираният е точно без тях" if abs(
+                round(expected - self.benefit[r], 2) - stated) <= TOL else ""))
+        names = [name for name, v, _ in self.set_aside(r)
+                 if abs(round(expected + v, 2) - stated) <= TOL]
+        return said + (
+            f". Разликата е точно {' или '.join(names)}, което описът оставя в `ignore`: ако е "
+            f"придобивка, която дружеството осигурява, мястото ѝ е в `{PF.INSURED_WHOLE}`"
+            if names else "")
 
 
 def check(path, mapping=None, kid=None, group=None, tzpb=None):
