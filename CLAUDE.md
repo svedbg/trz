@@ -279,7 +279,7 @@ A false positive fails exactly like a miss.
   at the old cap goes to `stale_cap_unsettled` - or to `stale_cap_unread`, with the columns that
   decide it - and a person works it out. **Do not add a rule that infers the income of a row
   that does not close**, however sure it looks; what settles one is `payments` in the mapping
-  (below), which is a statement and no inference. „Основна“ is the contract salary in some
+  (below), which is a statement and no inference, and a row it covers goes by that. „Основна“ is the contract salary in some
   files; a deduction, a missing accrual and a payment in no column all move БРУТО the same
   way. Four rounds of review added such rules - from the days worked, from the tax and the
   net, from the other rows, from ignored columns - and each next round found correct rows
@@ -407,20 +407,30 @@ A false positive fails exactly like a miss.
   blocks rather than doing nothing quietly, and a mapping pointing at a column that is
   no longer there is reported as stale. The file holds headers and КИД only — no
   personal data — so it belongs in version control.
-- **`payments` in the mapping is the company's word, and the only thing that settles a row whose
-  accruals are not its БРУТО.** With the payments that owe no contributions listed,
-  `incomes_by_gross()` takes them out of БРУТО and what is left is the income, whatever
-  „Основна“ shows. It is asked only where `row_income()` has no answer, and only where the list
-  is there (`[]` says „none“; an empty key says nothing), every other amount on the row is in a
-  column somebody has named, and the net follows from that БРУТО. Anything else leaves the row
-  to a person, with the reason in `by_gross_unused`. Never fill the list from the header: чл.
-  222, ал. 1 and ал. 3 КТ have one name in most files and owe different contributions.
-  The figure is „поне“ below the new cap, because a БРУТО short of an accrual looks the same as
-  a contract salary. `ignore` is not trusted either: an amount left there may be a payment the
-  list has missed, so it can make a row right and lower the floor. Without that 12 of 504
-  wrong rows with one payment in `ignore` got a wrong due figure; it costs 25 exact ones in 714.
-  A header that is a concept by its exact name stops the file when a list contradicts it; a
-  guessed one gives way to the list. `run_known_income()` reads each of its sheets both ways.
+- **`payments` in the mapping is the company's word, and with it a row has one income or none.**
+  `settled_income()` is the one place that decides: the columns where „Основна“ is what was
+  earned, БРУТО less what owes nothing where it is the contract salary, else a person, with the
+  reason in `by_hand`. **Never let the declared figure choose between two readings.** The first
+  version called a row right when any reading of БРУТО matched it, and the review found 45 of 118
+  wrong rows called right and correct rows with an insured card accused. So the section is
+  read whole or not at all: without `base_salary` or `without_contributions` it stops the file
+  (`PF.payment_problems()`, which `audit.py` asks too), and the template ships with every key
+  empty. An empty key is no answer; `[]` says „none“.
+  What the mapping leaves open goes to a person: чл. 224 pay or a benefit placed neither in
+  `in_gross` nor in `beside_gross`, a cell that is no number, a net that does not follow from
+  БРУТО, an amount in `ignore` that is exactly the difference, a listed column whose name says
+  otherwise (`_doubt()`). A person's row is not „проверен“, and the report opens with it.
+  An income taken from БРУТО carries no due figure, but for the cap where the declared income is
+  over it: a missing accrual makes it too small and money in no column too large, and neither
+  shows. A payment under `with_contributions` that
+  alone takes a row over the old cap gets the same caution as a bonus (`late_in()`).
+  `accrued` is not trusted blindly: where most rows with leave do not close, nobody is accused on
+  the strength of it (`denied`). Files that show a deduction for absence in a column of its own
+  are neither of the two, and their rows stay with a person.
+  Never fill the lists from the headers: чл. 222, ал. 1 and ал. 3 КТ have one name in most files
+  and owe different contributions. `run_known_income()` writes every sheet a second time for a
+  company that answers, with the card in БРУТО or beside it, insured or not, and one more row
+  declared wrong in one of the ways of `mistakes`; add a new way there before anything else.
 - **Hooks are opt-in:** `git config core.hooksPath .githooks` once.
 - **A fourth channel with no manifest.** `.agents/skills/trz-expert/SKILL.md` is what
   Codex CLI's repository-skill discovery finds — no plugin, no marketplace, just that

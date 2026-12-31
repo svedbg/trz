@@ -645,49 +645,89 @@ def main():
         check(P.UNKNOWN_COLUMNS not in sig,
               "a declared-ignored column stops being reported as unknown")
 
-        # `payments`: columns in БРУТО that no concept covers, told apart by the company.
+        # `payments`: what only the company can say of БРУТО - the payments in it that no concept
+        # covers, where чл. 224 pay and the benefits stand, and what „Основна“ shows.
         both = os.path.join(tmp, "payments.xlsx")
         wb = G.clean()
         ws = wb.active
+        CARD = "Карта (за сметка на работодателя)"
         for h in ("Нощен труд", "Обезщетение чл. 220", "Годишен бонус", "Комп. по чл. 224",
-                  "Бонус", "Обезщетение чл. 224"):
-            ws.cell(G.HEADER_ROW, ws.max_column + 1, h)
+                  "Бонус", "Обезщетение чл. 224", CARD):
+            if all(c.value != h for c in ws[G.HEADER_ROW]):
+                ws.cell(G.HEADER_ROW, ws.max_column + 1, h)
         G.save(wb, both)
-        W, O = P.WITHOUT, P.WITH
-        pays = lambda without=None, with_=(), ignore=(): P.Mapping({  # noqa: E731
-            "payments": {W: without, O: ["Годишен бонус", *with_]},
+        W, O, IN, BESIDE = P.PAYMENT_LISTS
+        pays = lambda without=(), with_=(), ignore=(), **more: P.Mapping({  # noqa: E731
+            "payments": {"base_salary": "contract", W: without if isinstance(without, str) else
+                         list(without), O: ["Годишен бонус", *with_], **more},
             "ignore": ["Комп. по чл. 224", *ignore]})
-        listed = pays(["Обезщетение чл. 220"], ["Нощен труд"])
+        listed = pays(["Обезщетение чл. 220"], ["Нощен труд"], in_gross=[CARD],
+                      beside_gross=["Обезщетение чл. 224"])
         sig, data = signals_for(both, mapping=listed)
         got = {k: [m["header"] for m in v] for k, v in data["sheets"][0]["payments"].items()}
         check(sig == set() and got == {W: ["Обезщетение чл. 220"],
                                        O: ["Нощен труд", "Годишен бонус"]},
               f"listed payments are recognised, a second bonus among them, got {sorted(sig)} {got}")
         text, _ = P.report(data)
-        check("без осигурителни вноски според описа: „Обезщетение чл. 220“. Твърди го" in text,
-              "the report names what the company says owes no contributions")
+        for line in ("без осигурителни вноски според описа: „Обезщетение чл. 220“. Твърди го",
+                     "с осигурителни вноски според описа: „Нощен труд“, „Годишен бонус“",
+                     f"в БРУТО според описа: „{CARD}“",
+                     "извън БРУТО според описа: „Обезщетение чл. 224“",
+                     "„Основна“ според описа е договорената заплата"):
+            check(line in text, f"the report names what the company says: {line}")
+        text, _ = P.report(signals_for(both, mapping=P.Mapping({"payments": {
+            "base_salary": "accrued", W: ["Обезщетение чл. 220"]}, "ignore": [
+                "Комп. по чл. 224", "Годишен бонус", "Нощен труд"]}))[1])
+        check("„Основна“ според описа е начисленото" in text, "and the other answer too")
         exact = {spelling: c for c, (_, all_) in P.CONCEPTS.items() for spelling in all_}
         header = {exact[P.norm(c.value)]: c.value for c in ws[G.HEADER_ROW]
                   if P.norm(c.value or "") in exact}
+        comp = header[P.COMPENSATION_224]
         for label, mapping, wanted in (
                 ("a header in both lists", pays(["Нощен труд"], ["Нощен труд"]), True),
                 ("a payment in `ignore` too", pays(["Нощен труд"], ignore=["Нощен труд"]), True),
                 ("a bonus without contributions", pays([header["бонус"]]), True),
-                ("БРУТО as a payment", pays(None, [header["бруто"]]), True),
-                ("чл. 224 pay with contributions",
-                 pays(None, [header["обезщетение чл. 224"]]), True),
-                ("чл. 224 pay without them", pays([header["обезщетение чл. 224"]]), False),
-                ("a bonus with contributions", pays(None, [header["бонус"]]), False),
-                ("one header, not in a list", pays("Нощен труд"), False)):
+                ("БРУТО as a payment", pays((), [header["бруто"]]), True),
+                ("чл. 224 pay with contributions", pays((), [comp]), True),
+                ("a card without contributions", pays([CARD]), True),
+                ("a payment beside БРУТО", pays(beside_gross=["Нощен труд"]), True),
+                ("a bonus in БРУТО", pays(in_gross=[header["бонус"]]), True),
+                ("чл. 224 pay in БРУТО and beside it",
+                 pays(in_gross=[comp], beside_gross=[comp]), True),
+                ("чл. 224 pay without them", pays([comp]), False),
+                ("чл. 224 pay beside БРУТО", pays(beside_gross=[comp]), False),
+                ("a card in БРУТО", pays(in_gross=[CARD]), False),
+                ("a bonus with contributions", pays((), [header["бонус"]]), False),
+                ("one header, not in a list", pays("Обезщетение чл. 220"), False)):
             sig, data = signals_for(both, mapping=mapping)
             check((P.MAPPING_PAYMENT_CONFLICT in sig) == wanted
-                  and bool(P.blocked(data)) == wanted,
+                  and bool(P.blocked(data)) == bool(P.payment_problems(data)) == wanted,
                   f"{label}: {'stops the file' if wanted else 'is fine'}, got {sorted(sig)}")
             if wanted:
                 check("Описът си противоречи за плащанията" in P.report(data)[0],
                       f"{label}: the report says so")
-        check(list(P.Mapping({"payments": {W: "Нощен труд"}}).payments[W].values())
-              == ["Нощен труд"], "one header, not in a list, is one header")
+        check("мястото му е в `in_gross` или `beside_gross`" in P.report(
+            signals_for(both, mapping=pays([CARD]))[1])[0], "and where the card belongs")
+        # Not blocking: the name only resembles something that the list contradicts. The rows
+        # with an amount there are left to a person, see audit_test.py.
+        guessed = os.path.join(tmp, "guessed.xlsx")
+        wb = G.clean()
+        ws = wb.active
+        names = ("Бонуси 2027", "Болнични от работодателя", "Обезщетение чл. 222, ал. 1",
+                 "Обезщетение чл. 222")
+        for h in names:
+            ws.cell(G.HEADER_ROW, ws.max_column + 1, h)
+        G.save(wb, guessed)
+        sig, data = signals_for(guessed, mapping=P.Mapping({"payments": {
+            "base_salary": "contract", W: list(names)}}))
+        text, _ = P.report(data)
+        check(sig == {P.MAPPING_PAYMENT_DOUBTFUL} and not P.blocked(data)
+              and [m["header"] for m in data["sheets"][0]["doubtful"]] == list(names[:3]),
+              f"a name against its list is asked about, got {sorted(sig)}, "
+              f"{data['sheets'][0]['doubtful']}")
+        for line in ("„Бонуси 2027“ е в `without_contributions`, а прилича на „бонус“",
+                     "остават за ръчна проверка", "„Обезщетение чл. 222“: по коя алинея е?"):
+            check(line in text, f"the report asks: {line}")
         # The only column that may be the bonus, and the only one for чл. 224 pay: listed, they
         # are payments and still those two concepts, which other checks ask for by name.
         only = os.path.join(tmp, "only.xlsx")
@@ -697,25 +737,49 @@ def main():
         for h in names.values():
             ws.cell(G.HEADER_ROW, ws.max_column + 1, h)
         G.save(wb, only)
-        sig, data = signals_for(only, mapping=P.Mapping({"payments": {
-            W: [names[P.COMPENSATION_224]], O: [names["бонус"]]}}))
-        sheet = data["sheets"][0]
-        check(sig == set() and {c: sheet["known"].get(c, {}).get("header") for c in names} == names
-              and sheet["payments"] == {W: [], O: []},
-              f"a listed column stays the concept its name says, got {sorted(sig)}, "
-              f"{sheet['payments']}")
-        sig, data = signals_for(both, mapping=P.Mapping({"payments": {"without": ["Х"]}}))
-        check(P.MAPPING_UNKNOWN_CONCEPT in sig, "a misspelt list under `payments` stops the file")
-        sig, data = signals_for(both, mapping=P.Mapping({"payments": ["Нощен труд"]}))
-        check(P.MAPPING_UNKNOWN_CONCEPT in sig, "`payments` that is no pair of lists stops it too")
+        for where in (W, IN, BESIDE):
+            sig, data = signals_for(only, mapping=P.Mapping({"payments": dict({
+                "base_salary": "contract", W: []}, **{
+                    where: [names[P.COMPENSATION_224]], O: [names["бонус"]]})}))
+            sheet = data["sheets"][0]
+            check(sig == set() and {c: sheet["known"].get(c, {}).get("header") for c in names}
+                  == names and sheet["payments"] == {W: [], O: []},
+                  f"a listed column stays the concept its name says, got {sorted(sig)}, "
+                  f"{sheet['payments']}")
+        # `payments` is read whole or not at all.
+        for label, raw, said in (
+                ("a misspelt list", {"base_salary": "contract", W: [], "without": ["Х"]},
+                 "непознат ключ `without`"),
+                ("no pair of lists", ["Нощен труд"], "се очакват ключове"),
+                ("nothing about „Основна“", {W: []}, "`base_salary` трябва да е contract"),
+                ("another word for it", {"base_salary": "месечна", W: []}, "или accrued"),
+                ("no answer on what owes nothing", {"base_salary": "contract"}, f"липсва `{W}`"),
+                ("„no“ for a list", {"base_salary": "contract", W: False}, "не е списък"),
+                ("0 for a list", {"base_salary": "contract", W: 0}, "не е списък"),
+                ("a dash with nothing after it", {"base_salary": "contract", W: [None]},
+                 "не е списък"),
+                ("a list in the list", {"base_salary": "contract", W: [["Х"]]}, "не е списък"),
+                ("a pair in the list", {"base_salary": "contract", W: [{"Х": 1}]},
+                 "не е списък")):
+            sig, data = signals_for(both, mapping=P.Mapping({"payments": raw}))
+            text, _ = P.report(data)
+            check(P.MAPPING_PAYMENTS_UNREADABLE in sig and P.blocked(data) and said in text
+                  and P.payment_problems(data) and all(
+                      f"`{k}`" in text for k in P.PAYMENT_LISTS + (P.BASE_SALARY,)),
+                  f"{label}: `payments` stops the file and says why, got {sorted(sig)}")
+        for raw in (None, {}, {"base_salary": None, W: None, O: None}):
+            m = P.Mapping({"payments": raw})
+            check((m.payments, m.base_salary, m.payment_errors, m.payment_conflicts)
+                  == ({}, None, [], []), f"{raw} answers nothing and stops nothing")
         sig, data = signals_for(both, mapping=pays(["Обезщ. чл. 220"]))
         check(P.MAPPING_PAYMENT_ABSENT in sig and not P.blocked(data)
               and "„Обезщ. чл. 220“" in P.report(data)[0],
               "a listed payment that is not in the file is named, and does not stop it")
         example = P.Mapping.load(os.path.join(
             os.path.dirname(P.__file__), "mapping.example.yaml"))
-        check(not example.unknown_concepts and not example.payment_conflicts
-              and set(example.payments) == {W, O}, "the template itself is without a mistake")
+        check((example.unknown_concepts, example.payment_errors, example.payments,
+               example.base_salary) == ([], [], {}, None),
+              "the template is without a mistake, and answers nothing for the company")
 
         # ------------------------------------------------------------ phase 3: extract
         out = os.path.join(tmp, "extract.json")
