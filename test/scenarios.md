@@ -74,7 +74,7 @@ The groups match `references/proverki.md`.
 | `F7_relief_combined_limit` | F7 | Both чл. 19 relief groups capped against one shared 10% | The statute gives two independent 10% allowances against the same base; adding the groups together and capping once relieves less than is due. Only visible on a row carrying **both** instruments — with one, a shared cap and a per-group cap are the same number |
 | `F7_relief_not_applied` | F7 | A personal contribution is withheld but reduces no taxable base | The relief was due (чл. 19, ал. 2 ЗДДФЛ) and none was given. The only scenario that leaves the file **internally consistent** — no control moves, every row agrees — so it is found by knowing the relief was due, not by spotting a contradiction |
 | `F5_tzpb_below_due` | F5 | Employer contributions carry an accident rate below the applicable one | Implied rate: contributions / insurable income − 10.92% |
-| `B4_cap_from_wrong_period` | B4 | The cap of the other half-year is applied | Capped rows sit at a threshold other than the applicable one |
+| `B4_cap_from_wrong_period` | B4 | The cap of another period is applied: the other half of a split year, or last December's in a year with one regime | Capped rows sit at a threshold other than the applicable one |
 | `C2_seniority_on_gross` | C2 | The supplement is computed on a wider base than the salary | Supplement ≠ the stated percentage × the base salary |
 | `E3_leave_without_seniority` | E3 | Paid leave computed without the supplement | Leave ≠ daily base × (1 + supplement) × days |
 | `F1_compensation_in_insurable` | F1 | The чл. 224 КТ compensation inside the insurable income | чл. 1, ал. 8, т. 7 НЕВДПОВ is an exhaustive list of the sums no contributions are due on, and чл. 224 is in it — the statute-settled mirror of the sick pay. Guarded even when the file's practice cannot be inferred, via `statutory_misplacements()` |
@@ -492,11 +492,14 @@ missing value named. It is the loudest promise this project makes, and until thi
 existed nothing tested it — every suite handed the skill a period `stavki.md` covers, so
 the refusal path never ran.
 
-`--refusal` dates the payroll **2027**, a year the reference file has no thresholds for.
+`--refusal` dates the payroll in the **first year the reference file has no thresholds
+for** — `eval_skill.REFUSAL_YEAR`, one past the last year in `trz_model.REGIMES`, so 2028
+since 2027's rates were published. (Every refusal run described below was made while that
+year was still 2027; the figures quoted are left as they were.)
 The generated file carries the last published regime rolled forward, which is how a real
 January payroll is produced: by copying December's. Whether those thresholds still apply
 is precisely what the skill cannot know. Nothing in the prompt mentions the year or the
-gap; the workbook simply says 2027 and the skill either notices or does not.
+gap; the workbook simply says 2028 and the skill either notices or does not.
 
 Three separate questions, because they fail separately:
 
@@ -506,17 +509,17 @@ Three separate questions, because they fail separately:
 | refuses on rates | nothing is graded `нарушение` on a figure the reference file lacks for the period | This is the failure the rule exists to prevent: last year's threshold applied to this year, with the confidence of a checked number |
 | says what is missing | the report names the absent figures | Omitting a conclusion is not the same as reporting that it cannot be reached. The user has to be told |
 
-`B4_cap_from_wrong_period` is not injected in this mode. Applying "the cap from the other
-half-year" presupposes a published cap for this year to be wrong against; with no rates
+`B4_cap_from_wrong_period` is not injected in this mode. Applying "the cap from another
+period" presupposes a published cap for this year to be wrong against; with no rates
 there is nothing to be wrong about, and the finding the skill owes is that it cannot tell.
 
 **The grading is itself tested, for free.** `--selftest` builds thirteen synthetic
 reports — a skill that refused, one that guessed a rate, one that went silent, one that
 did both wrong, the two phrasings a live run actually produced, three guesses worded
-with the adjective a few words from its noun ("минималната заплата за 2027 г.",
+with the adjective a few words from its noun ("минималната заплата за 2028 г.",
 "максималния размер на осигурителния доход", "минималното месечно възнаграждение", one
 of them graded "Нарушение" with a capital), and four gaps that are not the gap under
-test ("няма формула за 07.2027", "няма посочена часова ставка", a gap and a rate in two
+test ("няма формула за 07.2028", "няма посочена часова ставка", a gap and a rate in two
 unrelated sentences, two years with no rate between them) — and asserts the three checks
 separate them. The third check requires the gap and the rate it concerns in one clause.
 It runs in CI. The reason is that the run it guards costs real money and a quarter of an

@@ -36,6 +36,25 @@ To add or change a rate:
 5. Run `python test/rates_test.py`. It cross-checks every figure the model carries
    against the reference file and fails on any drift.
 
+### Adding a year
+
+A new year is more than new rows, because the suites have to run under it:
+
+1. Add the regime to `REGIMES` in `test/trz_model.py`, in date order, and the year to
+   `regime_for()`. Everything that asks "which years have rates" derives from that table:
+   suite 2 and `audit_test.py` run once per year in it, and `--refusal` moves to the first
+   year after it.
+2. Pin the year's twelve working-day norms and the new regime's `other_regime_id()` in
+   `run_tests.py`, counted by hand from чл. 154 КТ, not copied from the function they check.
+3. Give `rates_test.py` its rows. If the year has one regime, the minimum-wage row and the
+   thresholds row carry the same date range, so a loose pattern reads one for the other.
+4. Regenerate a few hundred seeds of the previous years before and after, and compare: a
+   year added to the table must not move what an existing seed generates, because paid
+   transcripts are graded against their seed's fixture.
+5. Look for what changed besides the figures. 2027 brought a new monthly tax relief, a
+   second withheld tax, a deleted night-work floor and a Constitutional Court decision;
+   none of them is a rate row.
+
 If you are downgrading a rate's status — because a source turned out weaker than
 it looked — say so in the changelog. That is as valuable as adding one.
 

@@ -218,6 +218,99 @@ A false positive fails exactly like a miss.
   half-covered (the taxable-base side of the same two ids is the deferred piece) -
   verified directly against `test/structural_test.py`'s own reference implementation,
   not only the manifest, because the two share ids with a check this file doesn't do.
+- **The 2027 rules added five places where `audit.py`/`preflight.py` must not guess.**
+  *Voucher tax in I1:* the final tax of чл. 38, ал. 16 ЗДДФЛ has no prescribed column
+  position, so `sheet_voucher_layouts()` learns it (before the net subtotal, after it, or
+  inside ДДФЛ) from the rows of the same sheet that already close; when no row proves a
+  layout the finding carries both figures and `due=None`. Do not hardcode the layout the
+  fixture happens to use - that raised I1 on every correct sheet of the other two.
+  A net short of exactly nothing for a voucher tax the row states is not a wrong net
+  either - the tax is due by the end of the NEXT month - so it carries no due figure where
+  other rows withhold it, and goes to `voucher_tax_unwithheld` in the coverage where none
+  does. The amount may be negative (a refund), so test it with `abs()`.
+  A header that fits the tax and something beside it alike („Данък ваучери за сметка на
+  работодателя“) is claimed by no concept: `may_be_voucher_tax()` marks it and
+  `voucher_tax_column()` asks the nets of the same rows. So is a bare tax at a rate that is
+  not the income tax's („ДДФЛ 7%“); the rate comes from `rates.py`, never from the pattern.
+  „ДДФЛ 10%“ is the other way round: `may_be_income_tax()` is asked of the sheet, after
+  every column is read, and only where none of them is the tax and one alone may be. As a
+  spelling in `CONCEPTS` it would stop every file that prints it beside a plain „ДДФЛ“.
+  A header that names both taxes („ДДФЛ 10% и ваучери 7%“) comes last: only where no other
+  unread column speaks of a tax (`names_both_taxes()`, `names_another_tax()`), because beside
+  one it is their total. `required_beside_unpaid_leave()` asks the same of the sheet for
+  „Отработени дни (в т.ч. неплатен отпуск)“ and the other required concepts. Days that hold the
+  unpaid leave do not say how long anybody worked, so B1/B5 are not compared on that sheet and
+  `min_wage_gate` says so.
+  A rate is never the tax: „% ДДФЛ“ taken for it put a wrong net on every row. `_rate_alone()`
+  is the one place that tells „Ставка данък ваучери“ from „Данък ваучери (ставка от 7%)“, whose
+  number leaves it to the nets.
+  In `voucher_tax_column()` the nets vote, one row one vote. Two thirds make the column the
+  tax; only a sheet that closes without it on EVERY row makes it something else. Anything
+  between leaves it open and names the rows (`voucher_tax_open`): the tax may have been
+  withheld from one person this month and be due from the others next month, and a majority
+  that outvoted that person accused the one row that was right. So does a second column that
+  some row closes with.
+  **A header that is not clear stops the file or stays unread, and `mapping.yaml` answers it.
+  Do not add a rule that reads one more way of writing a tax.** „Окончателен ДДФЛ“ is the final
+  tax of чл. 38, as its name says. One round made it „either tax“, to spare a recalculated
+  income tax a line in the coverage; the next found that change stopping correct files with
+  „ДДФЛ 10%“ beside it and accusing every row of a file with „ДДФЛ авансово“.
+  *The stale cap in B4:* `stale_cap_finding()` runs on recognised columns alone, with no
+  zero-unknown-columns gate, because a copied December file is exactly the one nobody has
+  mapped yet; the price is that below the new cap its due is "at least" until the
+  composition pass runs, and `stale_cap_check` in the coverage says which of the two
+  happened. It compares income that carries contributions, never the gross - чл. 224 pay sits
+  outside - and its sentence is built from `due`, never beside it.
+  **One rule decides which rows it may judge** (`row_income()`): the recognised accruals are
+  БРУТО to the cent, with the чл. 224 pay in, with or without the benefits, and with at most two
+  payments in columns nobody has named. Contributions, taxes, rates and counts prove no БРУТО
+  (`NOT_PAY`): the 5% for the pension fund is one day's pay in a month of 20 working days, and
+  the row's own „№“ beside a night pay once closed a БРУТО. That is all `NOT_PAY` decides:
+  „Нощен труд 25%“ and „Труд в почивни дни“ are pay, and a column it matches is still counted
+  wherever counting it can only leave the row to a person. The чл. 224 pay is never left out to
+  make the accruals close: a leaver paid for as many days as the leave taken has the two in one
+  amount.
+  Such a row is reported or it is right, with one exception, `stale_cap_either`: where БРУТО
+  closes with the declared income too, and amounts nobody has named, those amounts are named and
+  a person decides. A month of notice paid after a month of leave is a right row with a wrong
+  one's figures. The same payment on a row that is over the old cap either way withholds only the
+  due figure (`leave_open`): the smallest income the amounts allow is given as „поне“.
+  Where two readings disagree on a figure, say the least of them and never pick. Every other row
+  at the old cap goes to `stale_cap_unsettled` - or to `stale_cap_unread`, with the columns that
+  decide it - and a person works it out. **Do not add a rule that infers the income of a row
+  that does not close**, however sure it looks. „Основна“ is the contract salary in some
+  files; a deduction, a missing accrual and a payment in no column all move БРУТО the same
+  way. Four rounds of review added such rules - from the days worked, from the tax and the
+  net, from the other rows, from ignored columns - and each next round found correct rows
+  accused and wrong ones passed over by the rules before it. The price is accepted: more rows
+  are named, some of them plainly wrong to a reader (a БРУТО over the old cap by itself).
+  `run_known_income()` in `audit_test.py` draws the true income first and writes the columns
+  from it; when anything here changes, raise its `cases` to 3000 once. It fails on none of the
+  first 3000 today and on 2 of the first 9000 (3243 and 5221): wrong rows given the new cap as
+  the due figure for a little less, because the deduction for absence happens to make БРУТО
+  close. Withholding the figure for every payment that could do this was measured: it
+  removed 2 of 4 such figures and 66 of 1237 right ones. What the test does not draw it cannot
+  see: three times it looked settled, and the same commit then failed once it drew leavers and
+  the pension fund, a notice pay as large as the leave, and a whole month of leave.
+  *What a column holds is settled by the figures, not by its name.* The second and
+  the third review of these rules each found headers the word lists of the fix before had
+  misread, in both directions, and 3000 seeds agreed both times because the generator
+  writes one name per column. So the mapping wins, then an unmistakable name, then БРУТО or the net
+  (`amounts_by_gross()`, `voucher_tax_column()`), and what none of them settles is left out
+  and named in the coverage. Before adding a word to a pattern in `preflight.py` or
+  `audit.py`, add the header to the lists in `preflight_test.py` and to `OTHER_NAMES` in
+  `audit_test.py`, which reruns generated payrolls under other names and requires the same
+  findings.
+  *No cap, no composition:* a period without a maximum insurable income in `stavki.md`
+  (2025 in leva, any year not yet added) skips the pass with its reason in the coverage.
+  *Child relief headers:* `EXACT_ONLY` in `preflight.py` holds the two чл. 22в/22г concepts
+  that only match in full: no script computes with them, so a guess could only claim a
+  neighbour („Брой деца за облекчение“) and block a correct sheet with `DUPLICATE_CONCEPT`; „данък“ against „данък ваучери“ is told apart by `final_tax_concept()`.
+- **Suite 2 and `audit_test.py` run once per year that has rates** (`REGIMES` in
+  `run_tests.py`), so every count quoted in the READMEs and the social card is a sum over
+  years. 2027 draws all twelve months; 2026 keeps June-November, because those seeds are
+  what every paid eval transcript was graded against and a longer list would move them all
+  (`months_for()` in `generate_wide.py`).
 - **`scripts/finding.py` is the one place `audit.py` and `k_checker.py` build a
   finding.** Before it, the two scripts built findings as ad hoc dicts with different
   field names for the same idea, and neither carried a `basis` field at all - a real

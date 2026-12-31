@@ -45,22 +45,45 @@ REGIMES = {
                min_insurable_self=550.66, min_wage=620.20, min_wage_hour=3.74),
     "H2": dict(year=2026, period="01.08-31.12.2026", max_insurable=2300.00,
                min_insurable_self=620.20, min_wage=620.20, min_wage_hour=3.74),
+    # One regime for the whole year: the 2027 budget was adopted on time.
+    "Y2027": dict(year=2027, period="01.01-31.12.2027", max_insurable=2400.00,
+                  min_insurable_self=660.00, min_wage=660.00, min_wage_hour=3.98),
 }
 
 
 def other_regime_id(regime_id):
-    """The other half of the same year — the regime B4's wrong cap comes from.
+    """The regime B4's wrong cap comes from.
 
-    Derived, not hardcoded as "the other of the two": the routine annual addition of
-    next year's regimes must not silently change what "the other period" means, so a
-    year with anything but exactly two regimes refuses instead of picking one.
+    In a year split in two, the other half. In a year with one regime, the last regime
+    of the year before: nobody can copy a cap from the other half of 2027, but everybody
+    can copy December 2026's file into January. REGIMES is written in date order, which
+    is what "last" reads.
+
+    Derived, not hardcoded: the routine annual addition of next year's regimes must not
+    silently change what "the other period" means, so a year with three regimes, or a
+    single one with no year before it, refuses instead of picking one.
     """
     year = REGIMES[regime_id]["year"]
     others = [k for k, v in REGIMES.items() if v["year"] == year and k != regime_id]
+    if not others:
+        others = [k for k, v in REGIMES.items() if v["year"] == year - 1][-1:]
     if len(others) != 1:
-        raise ValueError(f"{year} has {len(others) + 1} regimes; 'the other period' "
-                         f"needs exactly two")
+        raise ValueError(f"no single 'other period' for {regime_id} ({year}): "
+                         f"candidates {others}")
     return others[0]
+
+
+def caps_in_play(regime):
+    """The maximum insurable incomes a fixture of this regime's year can sit at: its own
+    year's, and the one a wrong cap would come from.
+
+    Not every cap in REGIMES. A mutation keeps clear of caps because the checker cannot
+    solve a capped row, and adding a year to the table must not move what the existing
+    years' seeds generate - a paid eval transcript is graded against its seed's fixture.
+    """
+    ids = [k for k, v in REGIMES.items() if v["year"] == regime["year"]]
+    ids += [i for i in (other_regime_id(k) for k in list(ids)) if i not in ids]
+    return [REGIMES[i]["max_insurable"] for i in ids]
 
 EMPLOYEE = {                  # чл. 6, ал. 1 и ал. 3 КСО; ЗЗО - third labour category
     "pension": 6.58,          # fund "Pensions", born after 31.12.1959
@@ -79,7 +102,7 @@ EMPLOYER = {                  # the employer's shares of the same funds
 EMPLOYER_SOCIAL = r2(sum(EMPLOYER.values()))    # 10.92, excluding the accident rate
 EMPLOYER_UPF = 2.80
 EMPLOYER_HEALTH = 4.80
-TZPB_RANGE = (0.40, 1.10)                 # чл. 6, ал. 1, т. 5 КСО; exact % per КИД in the
+TZPB_RANGE = (0.40, 1.10)                 # чл. 6, ал. 1, т. 7 КСО; exact % per КИД in the
                                           # ЗБДОО annexes. structural_test refuses a
                                           # fixture whose accident rate is outside it.
 
@@ -101,7 +124,9 @@ RELIEF_LIMIT = 0.10
 # rates and rates_test.py guards it. Keeping a second transcription in checks_test.py
 # put four figures outside that guarantee.
 NIGHT_FACTOR = 0.0015                     # чл. 8 НСОРЗ - per night hour, of the МРЗ
-NIGHT_FLOOR = 0.51                        # чл. 8 НСОРЗ „но не по-малко от 0,51 евро“,
+NIGHT_FLOOR = 0.51                        # 2026 only: ПМС № 201, ДВ бр. 96/20.10.2026,
+                                          # deleted it, so 2027 has no floor at all.
+                                          # чл. 8 НСОРЗ „но не по-малко от 0,51 евро“,
                                           # ПМС № 353, ДВ бр. 115/30.12.2025. The due
                                           # amount is the higher of the two; for 2026
                                           # the percentage wins (0.9303 > 0.51).
@@ -188,20 +213,25 @@ def regime_for(year, month):
     it a 2025 payroll silently got the 2026 EUR thresholds while being marked
     rates-known - bypassing the refusal machinery that exists for exactly that case.
     """
-    if year != 2026:
-        return None
-    return "H1" if month <= 7 else "H2"
+    if year == 2026:
+        return "H1" if month <= 7 else "H2"
+    if year == 2027:
+        return "Y2027"
+    return None
 
 
 # The years THIS MODEL carries thresholds for - which is narrower than what
 # references/stavki.md carries. The reference has 2025 too, in лв; the model holds only
-# the 2026 EUR regimes, so for the model 2025 is a year it cannot compute and must flow
+# the EUR regimes, so for the model 2025 is a year it cannot compute and must flow
 # through the refusal path like any other. A payroll dated outside these years is the
 # case the skill's first rule exists for: no rate from memory, so a conclusion that
 # rests on one it does not have must be downgraded rather than guessed. Nothing in the
 # Python suites can test that - refusal is a behaviour of the skill, not of the rules -
 # so it is `eval_skill.py --refusal` that uses it.
-RATES_KNOWN_YEARS = frozenset({2026})
+RATES_KNOWN_YEARS = frozenset(v["year"] for v in REGIMES.values())
+# The regime a payroll from the first year WITHOUT rates carries: December's file copied
+# forward. REGIMES is in date order.
+LATEST_REGIME_ID = list(REGIMES)[-1]
 
 
 # --------------------------------------------------------------- working days
@@ -561,7 +591,7 @@ SCENARIOS = {
     "F7_relief_not_applied":      ("F7", "a withheld personal contribution reduces no taxable base"),
     "F7_relief_combined_limit":   ("F7", "both relief groups capped against one shared 10% limit"),
     "F5_tzpb_below_due":          ("F5", "employer contributions carry an accident rate below the applicable one"),
-    "B4_cap_from_wrong_period":   ("B4", "maximum insurable income taken from the other half-year"),
+    "B4_cap_from_wrong_period":   ("B4", "maximum insurable income taken from another period"),
     "C2_seniority_on_gross":      ("C2", "length-of-service supplement computed on a wider base"),
     "E3_leave_without_seniority": ("E3", "paid leave computed without the supplement"),
     "F1_compensation_in_insurable": ("F1", "the чл. 224 КТ compensation inside the insurable income"),

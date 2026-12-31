@@ -35,7 +35,7 @@ _H1 = M.REGIMES["H1"]
 MIN_WAGE = _H1["min_wage"]
 MIN_WAGE_HOUR = _H1["min_wage_hour"]
 MAX_INSURABLE = _H1["max_insurable"]
-MIN_INSURABLE_ACTIVITY = None   # Приложение №1 - MISSING from the reference
+MIN_INSURABLE_ACTIVITY = None   # the fixture names no КИД, see the summary line below
 SENIORITY_MIN = M.SENIORITY_RATE / 100.0
 # чл. 8 НСОРЗ owes the higher of the two: 0.15% of the minimum wage, or the floor.
 # For 2026 the percentage wins - 0.9303 against a floor of 0.51 - but the max() is the
@@ -145,7 +145,7 @@ for r in rows:
     due_min = r2(MIN_WAGE * part_time * days_worked / WORK_DAYS)
     if base_pay + 1e-9 < due_min - TOL:
         report("нарушение", r, name, "B1 base pay below the minimum wage",
-               "чл. 244, т. 1 КТ; ПМС № 243 от 13.11.2025",
+               "чл. 244, ал. 1, т. 1 КТ; ПМС № 243 от 13.11.2025",
                base_pay, due_min,
                "Top up to the minimum wage and sign an annex to the contract.")
 
@@ -351,8 +351,9 @@ print(f"Underpaid to the workers (excluding insurance corrections): {underpaid:.
 print(f"People with no findings: "
       f"{sorted(set(get(r, 'Име') for r in rows) - {f['person'] for f in findings})}")
 if MIN_INSURABLE_ACTIVITY is None:
-    print("B3 minimum insurable income by economic activity: NOT APPLICABLE - "
-          "Приложение №1 to the ЗБДОО is not in references/stavki.md")
+    print("B3 minimum insurable income by economic activity: NOT APPLICABLE - the fixture "
+          "names no КИД, and for its month the lower bound in references/stavki/mrz-mod.md "
+          "is the minimum wage, which B5 already checks")
 
 # --- the answer key, asserted --------------------------------------------------
 # expected_findings.md in prose is not a test: printing findings and exiting 0 passes

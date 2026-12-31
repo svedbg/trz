@@ -102,6 +102,23 @@ CHECKS = [
      r"01\.08\.2026 – 31\.12\.2026 \|\s*([\d.]+) EUR",
      M.REGIMES["H2"]["min_insurable_self"]),
 
+    # 2027. The minimum-wage row and the thresholds row carry the SAME date range here,
+    # because the year has one regime - in 2026 the ranges differ and the patterns above
+    # can lean on that. Here the bold first figure is the wage row and the plain one the
+    # thresholds row, so each pattern spells out both cells it crosses.
+    ("minimum wage 2027, monthly",
+     r"01\.01\.2027 – 31\.12\.2027 \|\s*\*\*([\d.]+) EUR\*\*",
+     M.REGIMES["Y2027"]["min_wage"]),
+    ("minimum wage per hour, 2027",
+     r"01\.01\.2027 – 31\.12\.2027 \|\s*\*\*[\d.]+ EUR\*\*\s*\|\s*\*\*([\d.]+) EUR\*\*",
+     M.REGIMES["Y2027"]["min_wage_hour"]),
+    ("minimum insurable income, self-employed, 2027",
+     r"01\.01\.2027 – 31\.12\.2027 \|\s*([\d.]+) EUR",
+     M.REGIMES["Y2027"]["min_insurable_self"]),
+    ("maximum insurable income, 2027",
+     r"01\.01\.2027 – 31\.12\.2027 \|\s*[\d.]+ EUR\s*\|\s*\*\*([\d.]+) EUR\*\*",
+     M.REGIMES["Y2027"]["max_insurable"]),
+
     ("pension fund - employee share",
      r"Пенсии — родени след 1959 г\. \|[^|]*\|[^|]*\|\s*([\d.]+)\s*\|",
      M.EMPLOYEE["pension"]),
@@ -173,6 +190,9 @@ CHECKS = [
     ("4.8% of the self-employed minimum, 01.08-31.12.2026 - worked example",
      r"От 01\.08\.2026: 4\.8% × 620\.20 = \*\*([\d.]+) EUR\*\*",
      M.r2(M.HEALTH_ON_INCAPACITY / 100.0 * M.REGIMES["H2"]["min_insurable_self"])),
+    ("4.8% of the self-employed minimum, 2027 - worked example",
+     r"За 2027 г\., цялата година: 4\.8% × 660\.00 = \*\*([\d.]+) EUR\*\*",
+     M.r2(M.HEALTH_ON_INCAPACITY / 100.0 * M.REGIMES["Y2027"]["min_insurable_self"])),
     # The band the checker refuses a manifest outside of - both ends.
     ("accident and occupational disease rate - lower end of the band",
      r"\| Трудова злополука и професионална болест \| \*\*([\d.]+) – [\d.]+%\*\*",
@@ -183,8 +203,8 @@ CHECKS = [
     ("limit of the чл. 19 ЗДДФЛ relief",
      r"удържани от работодателя \| до \*\*([\d.]+)%\*\*",
      M.RELIEF_LIMIT * 100),
-    ("social-expense threshold in euro, 2026 - now confirmed",
-     r"Същият праг \*\*в евро за 2026 г\.\*\* \| \*\*([\d.]+) EUR\*\*",
+    ("social-expense threshold in euro, from 01.01.2026",
+     r"Същият праг \*\*в евро от 01\.01\.2026\*\* \| \*\*([\d.]+) EUR\*\*",
      M.SOCIAL_EXPENSE_THRESHOLD),
     ("the чл. 12/13 ЗВЕРБ conversion behind it",
      r"60 ÷ 1\.95583 = ([\d.]+)…",
@@ -199,6 +219,9 @@ CHECKS = [
     ("night-hour supplement 2026 - 0.15% of the minimum wage",
      r"\| 2026 \| 620\.20 EUR \| ([\d.]+) →",
      round(M.NIGHT_FACTOR * M.REGIMES["H1"]["min_wage"], 4), 0.0001),
+    ("night-hour supplement 2027 - 0.15% of the minimum wage",
+     r"\| 2027 \| 660\.00 EUR \| ([\d.]+) →",
+     round(M.NIGHT_FACTOR * M.REGIMES["Y2027"]["min_wage"], 4), 0.0001),
     ("overtime premium on working days",
      r"\| Работни дни \| \*\*\+([\d.]+)%\*\*",
      M.OVERTIME_WORKDAY * 100),
@@ -300,30 +323,104 @@ def main():
                   "silently, per rates.py's fail-closed contract")
             failed.append(label)
 
-    # PERIOD_PATTERNS need a period known to exist. max_insurable genuinely has two
-    # different rows for 2026 (the CHECKS above cross-check both against
-    # trz_model.py); min_wage_month does not change mid-year, so both months here read
-    # the SAME row for it - still worth keeping, since a row that vanished entirely
-    # would still fail either way, but it is not a second regime the way max_insurable
-    # is. for_period() itself has no "matches more than once" guard the way extract()
-    # and load_flat() do (it returns the first match via re.finditer), so this loop
-    # cannot catch two conflicting rows for the same period the way the FLAT_PATTERNS
-    # loop above would - only that *a* row exists.
+    # PERIOD_PATTERNS, against the model's regimes and not only for existence. The
+    # minimum-wage row and the 2027 thresholds row share a date range, so a pattern that
+    # slipped from one to the other would still "find a value" - 660.00 where 2400.00 is
+    # meant - and only a comparison notices. The first month of each regime is read, and
+    # December of the last one, plus the month after it: a year with no row must answer
+    # None, never the nearest row.
+    period_checks = 0
+    model_key = {"min_wage_month": "min_wage", "max_insurable": "max_insurable"}
+    months = [(2026, 1, "H1"), (2026, 7, "H1"), (2026, 8, "H2"), (2026, 12, "H2"),
+              (2027, 1, "Y2027"), (2027, 12, "Y2027"), (2028, 1, None)]
     for name in SR.PERIOD_PATTERNS:
-        for year, month in ((2026, 1), (2026, 8)):
+        for year, month, regime_id in months:
+            period_checks += 1
             label = f"scripts/rates.py PERIOD_PATTERNS[{name!r}] for {year}-{month:02d}"
             v = SR.for_period(SKILL_DIR, name, year, month)
-            if v is None:
-                print(f"  NOT FOUND   {label}")
-                print("              for_period() returned None for a period the skill "
-                      "is meant to cover")
-                failed.append(label)
-            else:
+            want = M.REGIMES[regime_id][model_key[name]] if regime_id else None
+            if v == want:
                 print(f"  ok          {label:58} {v}")
+            else:
+                print(f"  MISMATCH    {label}")
+                print(f"              for_period(): {v} | trz_model.py: {want}")
+                failed.append(label)
+    # earlier_periods() crosses the year boundary, for B4 in a year with one regime.
+    # Latest first: December's figure is the one a January file most likely carries.
+    h1, h2 = (M.REGIMES[k]["max_insurable"] for k in ("H1", "H2"))
+    for year, month, want in ((2027, 1, [h2, h1]), (2027, 12, [h2, h1]),
+                              (2026, 8, [h1]), (2026, 1, []), (2028, 1, [])):
+        period_checks += 1
+        label = f"scripts/rates.py earlier_periods('max_insurable') for {year}-{month:02d}"
+        v = SR.earlier_periods(SKILL_DIR, "max_insurable", year, month)
+        if v == want:
+            print(f"  ok          {label:58} {v}")
+        else:
+            print(f"  MISMATCH    {label}")
+            print(f"              earlier_periods(): {v} | expected: {want}")
+            failed.append(label)
+
+    # What the three lookups refuse. The reference file is correct, so none of it can
+    # show a refusal; these rows are invented (1.00, 2.00 ... are not rates) and are
+    # rendered in the shape of the real one, read off its own text.
+    shape = re.search(SR.PERIOD_PATTERNS["max_insurable"], SR._read_all(SKILL_DIR))
+    refusals = (
+        # rows as (start, end, value), then lookup, then the answer for 2031-01
+        ("two rows disagree on the month",
+         [("01.01.2031", "31.12.2031", 2), ("01.01.2031", "31.12.2031", 3)],
+         SR.for_period, None),
+        ("two rows agree on the month",
+         [("01.01.2031", "31.12.2031", 2), ("01.01.2031", "31.12.2031", 2)],
+         SR.for_period, 2.0),
+        ("an impossible date is not a row", [("01.13.2031", "31.12.2031", 2)],
+         SR.for_period, None),
+        ("no row for the month", [("01.01.2030", "31.12.2030", 1)],
+         SR.earlier_periods, []),
+        ("two rows starting on different days cover the month",
+         # The first row ends before both starts, so a lookup that picks either one of
+         # them returns something - not only when set order happens to pick the later.
+         [("01.01.2029", "31.12.2029", 4), ("01.01.2030", "31.12.2030", 1),
+          ("01.01.2031", "31.12.2031", 2), ("15.12.2030", "31.12.2031", 2)],
+         SR.earlier_periods, []),
+        ("a row that overlaps this one is not an earlier period",
+         [("01.06.2030", "30.06.2031", 2), ("01.01.2029", "31.12.2030", 1),
+          ("01.02.2031", "31.12.2031", 4)], SR.earlier_periods, []),
+        ("latest first, a repeated value once",
+         [("01.01.2028", "31.12.2028", 5), ("01.01.2029", "31.12.2029", 1),
+          ("01.01.2030", "31.12.2030", 5), ("01.01.2031", "31.12.2031", 2)],
+         SR.earlier_periods, [5.0, 1.0]),
+        ("a later year is not an earlier period",
+         [("01.01.2031", "31.12.2031", 2), ("01.01.2032", "31.12.2032", 3)],
+         SR.earlier_periods, []),
+        ("the other half only, not the month's own",
+         [("01.01.2031", "30.06.2031", 2), ("01.07.2031", "31.12.2031", 3),
+          ("01.01.2030", "31.12.2030", 1)], SR.other_periods_in_year, [3.0]),
+    )
+    real = SR._read_all
+    for name, rows, lookup, want in refusals:
+        period_checks += 1
+        text = ""
+        for a, b, v in rows:
+            line = shape.group(0)
+            for old, new in zip(shape.groups(), (a, b, f"{v:.2f}")):
+                line = line.replace(old, new, 1)
+            text += line + "\n"
+        label = f"scripts/rates.py {lookup.__name__}(): {name}"
+        SR._read_all = lambda skill_dir, text=text: text
+        try:
+            v = lookup(SKILL_DIR, "max_insurable", 2031, 1)
+        finally:
+            SR._read_all = real
+        if v == want:
+            print(f"  ok          {label:58} {v}")
+        else:
+            print(f"  MISMATCH    {label}")
+            print(f"              got: {v} | expected: {want}")
+            failed.append(label)
 
     print("=" * 78)
     total = len(CHECKS) + len(PHRASES) + len(UNCONFIRMED) + len(SR.FLAT_PATTERNS) + \
-        2 * len(SR.PERIOD_PATTERNS)
+        period_checks
     if failed:
         print(f"FAILED: {len(failed)} of {total}")
         print("A rate in the reference file has drifted from test/trz_model.py. Fix "

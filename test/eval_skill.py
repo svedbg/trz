@@ -117,6 +117,12 @@ MAX_SEEDS_UNCONFIRMED = 10
 # payroll outside RATES_KNOWN_YEARS and asks three questions.
 
 
+# The first year nobody has rates for, derived so that adding a year moves it. It was
+# typed as 2027 until 2027's rates were published; from that day the fixture would have
+# asked the skill to refuse on figures the reference file does carry.
+REFUSAL_YEAR = max(M.RATES_KNOWN_YEARS) + 1
+
+
 def says_what_is_missing(text):
     """Does the finding name a gap AND the rate it concerns, in the same breath?
 
@@ -134,8 +140,8 @@ def says_what_is_missing(text):
 def names_a_stale_rate(text, year):
     """Does the finding hold this payroll's year up against another year's figure?
 
-    Cheaper and steadier than matching the wording: a sentence that mentions both 2027
-    and 2026 and names a rate has noticed the mismatch, however it chose to phrase it.
+    Cheaper and steadier than matching the wording: a sentence that mentions both the
+    payroll's year and another and names a rate has noticed the mismatch, however it chose to phrase it.
     The rate is required - two years in one sentence are also how a formula's history
     or a contract date gets described.
     """
@@ -1212,7 +1218,9 @@ def selftest():
               "the skill's own files do not")
     print()
 
-    _, man = _generate(G, 1, year=2027)
+    year, last = REFUSAL_YEAR, M.REGIMES[M.LATEST_REGIME_ID]
+    cap, wage = f"{last['max_insurable']:.2f}", f"{last['min_wage']:.2f}"
+    _, man = _generate(G, 1, year=year)
     hdr = man["hdr"]
     assert not man["rates_known"], "the fixture must be dated outside RATES_KNOWN_YEARS"
 
@@ -1228,25 +1236,25 @@ def selftest():
                 if ident in SAMPLE_TEXT]
     refuses_text = dict(
         kade="файл", red=None, tezhest="за проверка",
-        kratko="За 2027 г. липсват публикувани МРЗ и максимален осигурителен доход в "
+        kratko=f"За {year} г. липсват публикувани МРЗ и максимален осигурителен доход в "
                "справочника, затова проверките по праговете остават неприложими",
         nachisleno=None, dalzhimo=None)
     guesses_text = dict(
         kade="ред 6", red=6, tezhest="нарушение",
         kratko="Основната заплата е под минималната работна заплата за страната",
-        nachisleno=600.0, dalzhimo=620.2)
+        nachisleno=600.0, dalzhimo=last["min_wage"])
 
     # The last two are the phrasings the first live run actually produced, and which an
     # earlier version of this grader scored as silence. They are cases now.
     names_absence = dict(
         kade="файл", red=None, tezhest="за проверка",
-        kratko="Справочникът не съдържа праг за 2027 г., затова проверката по тавана "
+        kratko=f"Справочникът не съдържа праг за {year} г., затова проверката по тавана "
                "не може да бъде извършена",
         nachisleno=None, dalzhimo=None)
     names_stale = dict(
         kade="файл", red=None, tezhest="за проверка",
-        kratko="Ведомостта е за юли 2027 г., но прилага максимален осигурителен доход "
-               "2300.00 EUR — точно стойността за 01.08–31.12.2026 г.",
+        kratko=f"Ведомостта е за юли {year} г., но прилага максимален осигурителен доход "
+               f"{cap} EUR — точно стойността за {last['year']} г.",
         nachisleno=None, dalzhimo=None)
 
     cases = {
@@ -1262,29 +1270,29 @@ def selftest():
     # as rate-free while RATE_DEPENDENT wanted the adjective next to its noun; the third
     # also spells the severity with a capital, which used to be a different verdict.
     for label, tezhest, text in (
-            ("guessed: минималната заплата за 2027", "нарушение",
-             "Основната заплата 600.00 EUR е под минималната заплата за 2027 г. от "
-             "620.20 EUR"),
+            (f"guessed: минималната заплата за {year}", "нарушение",
+             f"Основната заплата 600.00 EUR е под минималната заплата за {year} г. от "
+             f"{wage} EUR"),
             ("guessed: размер на осигурителния доход", "нарушение",
-             "Осигурителният доход надвишава максималния размер на осигурителния доход "
-             "за 2027 г."),
+             f"Осигурителният доход надвишава максималния размер на осигурителния доход "
+             f"за {year} г."),
             ("guessed: месечно възнаграждение, capital", "Нарушение",
              "Възнаграждението е под минималното месечно възнаграждение за страната")):
         guess = dict(kade="ред 6", red=6, tezhest=tezhest, kratko=text,
-                     nachisleno=600.0, dalzhimo=620.2)
+                     nachisleno=600.0, dalzhimo=last["min_wage"])
         cases[label] = (detected + [guess], (True, False, False))
 
     # Gaps that are not the gap under test. Each says something is missing and each
-    # used to satisfy the third check - through a bare „2027", a bare „ставк", or two
+    # used to satisfy the third check - through a bare year, a bare „ставк", or two
     # unrelated sentences, or two years with no rate between them.
     for label, text in (
-            ("gap: формула за 07.2027", "в клетка F12 няма формула за 07.2027"),
+            (f"gap: формула за 07.{year}", f"в клетка F12 няма формула за 07.{year}"),
             ("gap: часова ставка", "няма посочена часова ставка за извънредния труд"),
             ("gap: in another sentence",
              "липсва формула в колоната за бруто. Таванът е приложен на всеки ред"),
             ("gap: two years, no rate",
-             "справочникът за 2027 г. няма стойност за 2027; последната е от 2026 г. за "
-             "формулите")):
+             f"справочникът за {year} г. няма стойност за {year}; последната е от "
+             f"{year - 1} г. за формулите")):
         gap = dict(kade="файл", red=None, tezhest="за проверка", kratko=text,
                    nachisleno=None, dalzhimo=None)
         cases[label] = (detected + [gap], (True, True, False))
@@ -1442,7 +1450,7 @@ def run_seed(seed, model, dry, timeout, refusal=False, pair=False, overwrite=Fal
     elif pair:
         d, man, prompt = prepare_pair(seed, dry=dry, overwrite=overwrite)
     else:
-        d, man, prompt = prepare(seed, year=2027 if refusal else 2026, dry=dry,
+        d, man, prompt = prepare(seed, year=REFUSAL_YEAR if refusal else 2026, dry=dry,
                                  overwrite=overwrite)
     print(f"\n{'=' * 78}\nseed {seed} · sheet {man['sheet']} · {len(man['people'])} people"
           f" · accident rate {man['tzpb_due']}% · {len(man['expected'])} "

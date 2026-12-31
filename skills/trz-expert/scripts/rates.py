@@ -13,10 +13,10 @@ Two kinds of lookup:
 
 * **Period-scoped** (`for_period`): a table row states a date range and a value: the
   minimum wage table gives one row per calendar year, the insurable-income tables one
-  row per half-year (2025 and 2026 both split their year in two because each year's
-  budget was adopted late). The date ranges are read from the table itself, not
+  row per regime - two in 2025 and in 2026, because each of those budgets was adopted
+  late, and one for the whole of 2027. The date ranges are read from the table itself, not
   assumed, so a payroll from a year this file has never seen returns None instead of
-  reusing the nearest row - the same refusal `tools/preflight.py`'s `regime_boundaries()`
+  reusing the nearest row - the same refusal `scripts/preflight.py`'s `regime_boundaries()`
   already relies on callers to handle.
 * **Flat** (`FLAT_PATTERNS`): a single current percentage or rate with no date range of
   its own in the table (the contribution percentages, the tax rate, the relief limit).
@@ -63,11 +63,13 @@ def _parse(s):
 # against any specific year, so a new row for a later period is read the same way an
 # existing one is:
 #   - the МРЗ table's value column reads "1213 лв. / **620.20 EUR**" - EUR is second
-#     and bold, right after the date range;
+#     and bold, right after the date range - and "**660.00 EUR**" alone from 2027 on,
+#     when the decree no longer states a leva figure. Bold is what tells this row from
+#     an insurable-income one for the same dates, whose second column is plain;
 #   - the insurable-income tables read "550.66 EUR | **2111.64 EUR**" - the maximum is
 #     bold and in the third column, the self-employed minimum plain in the second.
 PERIOD_PATTERNS = {
-    "min_wage_month": rf"{_RANGE}\s*[\d.,]+\s*лв\.\s*/\s*\*\*([\d.]+) EUR\*\*",
+    "min_wage_month": rf"{_RANGE}\s*(?:[\d.,]+\s*лв\.\s*/\s*)?\*\*([\d.]+) EUR\*\*",
     "max_insurable":  rf"{_RANGE}\s*[\d.]+\s*EUR\s*\|\s*\*\*([\d.]+) EUR\*\*",
 }
 
@@ -89,7 +91,7 @@ FLAT_PATTERNS = {
                                 r"\*\*([\d.]+) – [\d.]+%\*\*",
     "tzpb_max_pct":             r"\| Трудова злополука и професионална болест \| "
                                 r"\*\*[\d.]+ – ([\d.]+)%\*\*",
-    "social_expense_threshold_eur": r"Същият праг \*\*в евро за 2026 г\.\*\* \| "
+    "social_expense_threshold_eur": r"Същият праг \*\*в евро от 01\.01\.2026\*\* \| "
                                 r"\*\*([\d.]+) EUR\*\*",
 }
 
@@ -111,6 +113,20 @@ def load_flat(skill_dir):
             if (v := _extract_one(text, pat)) is not None}
 
 
+def _rows(skill_dir, name):
+    """Every row of `name`'s table as (start, end, value), in the order the reference
+    text gives them. A row whose dates do not parse is not a row.
+    """
+    out = []
+    for m in re.finditer(PERIOD_PATTERNS[name], _read_all(skill_dir)):
+        try:
+            start, end = _parse(m.group(1)), _parse(m.group(2))
+        except ValueError:
+            continue
+        out.append((start, end, float(m.group(3).replace(",", "."))))
+    return out
+
+
 def other_periods_in_year(skill_dir, name, year, month):
     """Every PERIOD_PATTERNS value for `name` whose row falls in `year` but whose
     range does NOT contain (year, month) - the neighbouring half-year's threshold, for
@@ -119,18 +135,30 @@ def other_periods_in_year(skill_dir, name, year, month):
     under its own period's value, is copied from the wrong period - not just wrong by
     an unexplained amount.
     """
-    text = _read_all(skill_dir)
-    pattern = PERIOD_PATTERNS[name]
     target = dt.date(year, month, 1)
-    out = []
-    for m in re.finditer(pattern, text):
-        try:
-            start, end = _parse(m.group(1)), _parse(m.group(2))
-        except ValueError:
-            continue
-        if (start.year == year or end.year == year) and not (start <= target <= end):
-            out.append(float(m.group(3).replace(",", ".")))
-    return out
+    return [v for start, end, v in _rows(skill_dir, name)
+            if year in (start.year, end.year) and not start <= target <= end]
+
+
+def earlier_periods(skill_dir, name, year, month):
+    """Every distinct value of `name` from the rows that end before the row covering
+    (year, month) begins, latest first; empty when no row covers the month, or when two
+    rows starting on different days both do.
+
+    other_periods_in_year() answers the neighbouring question inside one calendar year.
+    This one crosses the year boundary, which is where a copied file bites: January's
+    payroll is December's carried forward, and the stale figure in it belongs to last
+    year. All of them and not only the last, because a file nobody has updated since
+    July carries July's figure into January too.
+    """
+    target = dt.date(year, month, 1)
+    rows = _rows(skill_dir, name)
+    starts = {s for s, e, _ in rows if s <= target <= e}
+    if len(starts) != 1:
+        return []
+    start = starts.pop()
+    past = sorted(((e, v) for _, e, v in rows if e < start), reverse=True)
+    return list(dict.fromkeys(v for _, v in past))
 
 
 def for_period(skill_dir, name, year, month):
@@ -147,17 +175,6 @@ def for_period(skill_dir, name, year, month):
     right one. Collecting every match and refusing on a genuine disagreement between
     them keeps that same guarantee here: an ambiguous period is None, not a guess.
     """
-    text = _read_all(skill_dir)
-    pattern = PERIOD_PATTERNS[name]
     target = dt.date(year, month, 1)
-    values = []
-    for m in re.finditer(pattern, text):
-        try:
-            start, end = _parse(m.group(1)), _parse(m.group(2))
-        except ValueError:
-            continue
-        if start <= target <= end:
-            values.append(float(m.group(3).replace(",", ".")))
-    if len(set(values)) > 1:
-        return None
-    return values[0] if values else None
+    values = {v for start, end, v in _rows(skill_dir, name) if start <= target <= end}
+    return values.pop() if len(values) == 1 else None

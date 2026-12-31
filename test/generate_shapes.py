@@ -168,6 +168,11 @@ def s_mid_year(wb):
     wb.active.title = "08.2026"
 
 
+def s_year_boundary(wb):
+    # The month whose file is December's carried forward.
+    wb.active.title = "01.2027"
+
+
 def s_error_cells(wb):
     """A formula that never resolved, the way a real export carries one.
 
@@ -297,6 +302,9 @@ SHAPES = {
                              "the real one and the rows after it"),
     "S17_blank_row_in_data": (s_blank_row_in_data, "BLANK_DATA_ROW",
                              "a wholly empty row sits inside the data block"),
+    "S18_year_boundary":    (s_year_boundary,   "YEAR_BOUNDARY",
+                             "January, where a copied sheet carries last year's "
+                             "thresholds"),
 }
 
 

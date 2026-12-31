@@ -168,6 +168,26 @@ def run_fixture(tmpdir):
         else:
             print(f"ok   {label:24s} -> {got or 'nothing'}")
 
+    # A tax column that preflight.py reads from the sheet as a whole and not from its name
+    # is money here too, although the header carries a percent sign.
+    # The tax at another rate, which is no concept until the nets say so, is money as well.
+    # So is an income whose name says that it holds the pay for some days.
+    for header, plain in (("ДДФЛ 10%", "ДДФЛ"), ("Данък 7%", "ДДФЛ"), ("ДДФЛ 7%", "ДДФЛ"),
+                          ("Данък върху фирмени ваучери 7%", "ДДФЛ"),
+                          ("Осигурителен доход (в т.ч. дни неплатен отпуск)",
+                           "Осигурителен доход")):
+        def by_rate(ws, totals_row):
+            col = HEADERS.index(plain) + 1
+            ws.cell(HEADER_ROW, col, header)
+            ws.cell(totals_row, col, ws.cell(totals_row, col).value + 1.00)
+        path = os.path.join(tmpdir, "by_rate.xlsx")
+        build(path, mutate=by_rate)
+        got = [f["id"] for f in KC.check(path)]
+        if got != [KC.K5_TOTAL_NOT_SUM]:
+            fail(f"a wrong total under „{header}“: expected one K5, got {got or 'nothing'}")
+        else:
+            print(f"ok   a wrong total under „{header}“ -> K5")
+
     # the report renders without raising, for both the silent and the found case
     clean_path = os.path.join(tmpdir, "clean.xlsx")
     KC.report(clean_path, KC.check(clean_path))
@@ -189,6 +209,30 @@ MONEY_LIKE_CASES = {
     "Дневна ставка": False,
     "Коеф. СИРВ": False,
     "Коефициент СИРВ": False,
+    # The tax and its rate are money, the rate alone is not.
+    "Данък 7%": True,
+    "Данък ваучери за сметка на работодателя 7%": True,
+    "Данък ваучери за сметка на работодателя, %": False,
+    "Ставка данък ваучери за сметка на работодателя": False,
+    "Коефициент данък ваучери за сметка на работодателя": False,
+    "Данък ваучери %": False,
+    "Ставка данък ваучери": False,
+    "Данък ваучери за сметка на работодателя (ставка 7%)": True,
+    "Коеф. данък ваучери": False,
+    "Данък ваучери 7%": True,
+    "ДДФЛ 10% и ваучери 7%": True,
+    "Данък 10% и данък ваучери 7%": True,
+    "ДДФЛ 10%": True,
+    "ДДФЛ %": False,
+    "% ДДФЛ": False,
+    "Процент данък ваучери": False,
+    "Данък ваучери, проц.": False,
+    "Данък ваучери ст-ка": False,
+    "Данък ваучери - став.": False,
+    "Данък ваучери (ставка от 7%)": True,
+    "Данък ваучери по ставка от 7%": True,
+    "Премия (процент от продажбите)": True,
+    "Ставка ДДФЛ": False,
 }
 
 

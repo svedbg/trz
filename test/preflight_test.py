@@ -98,6 +98,445 @@ def main():
         check(P.classify("Вноски работодател ДОО+ТЗПБ")
               != P.classify("Вноски работодател общо"),
               "one employer fund's contribution is not the employer total")
+        # From 2027 a payroll can carry a second withheld tax, on food vouchers. Read as
+        # „данък“ it made every such sheet name the tax twice - DUPLICATE_CONCEPT,
+        # blocking - and the audit stopped on a correct file.
+        for header in ("Данък ваучери", "Данък ваучери 7%", "ДДФЛ ваучери",
+                       "Окончателен данък ваучери", "Данък за ваучери",
+                       "Данък (ваучери)", "Данък - ваучери", "Данък в/у ваучери",
+                       "Ваучери - данък", "Данък 7% ваучери", "Данък ваучер",
+                       "Окончателен данък", "Окончателен данък 7%",
+                       "Окончателен данък (ваучери)", "В т.ч. данък ваучери",
+                       "Данък върху ваучери над 102.26",
+                       "Данък върху превишението на ваучерите",
+                       "Данък ваучери за сметка на лицето",
+                       "Окончателен данък ваучери, удържан от работодателя",
+                       "Данък върху ваучери от работодател",
+                       "Окончателен данък по чл. 38, ал. 16", "Данък (7%) ваучери за храна",
+                       # Named after what it is charged on, and still the tax: read as the
+                       # excess, every correct row got a wrong net (round 3 of the review).
+                       "Ваучери над 102.26 - данък 7%", "Ваучери над 102.26 EUR - данък",
+                       "Ваучери: данък", "Ваучери - данък (7%)",
+                       # чл. 38 calls it so. Left open instead, it stopped a file with „ДДФЛ
+                       # 10%“ beside it and was taken for the income tax beside „ДДФЛ
+                       # авансово“ (round 6 of the review).
+                       "Окончателен ДДФЛ", "Окончателния ДДФЛ", "Окончателен ДДФЛ 7%",
+                       "Данък ваучери (ставка 7%)", "Данък ваучери по ставка 7 %",
+                       "Окончателен данък 10% ваучери"):
+            check(P.classify(header) == "данък ваучери",
+                  f"„{header}“ is the voucher tax, not a second income-tax column")
+        # A column that says it includes the voucher tax, or that it leaves it out, is
+        # the income tax itself: read as the voucher tax it left the sheet with none.
+        for header in ("ДДФЛ", "Данък", "Данък общ доход",
+                       "ДДФЛ общо (вкл. данък ваучери)", "Данък ЗДДФЛ с данък ваучери",
+                       "ДДФЛ + ваучери", "Данък 10% + ваучери 7%", "Данък без ваучери", "ДДФЛ (без ваучери)",
+                       "Данък с ваучери", "ДДФЛ и ваучери", "Данък общ доход и ваучери",
+                       "ДДФЛ общо (вкл. данък върху ваучери)",
+                       "Данък върху доходите, вкл. ваучери",
+                       "ДДФЛ общо (вкл. окончателен ДДФЛ)", "ДДФЛ (без окончателен ДДФЛ)",
+                       "Данък общо (вкл. окончателен ДДФЛ)", "Данък и окончателен ДДФЛ"):
+            check(P.classify(header) == "данък", f"„{header}“ is the income tax")
+        # Its base, a net after it, its rate: columns that name the tax and are not it. Nor may a
+        # looser pass claim them as something else.
+        for header in ("Основа за данък ваучери", "Основа за окончателен данък",
+                       "Осн. за данък ваучери", "База за окончателен данък (ваучери)",
+                       "Данъчна основа ваучери", "Данък ваучери по ЗКПО",
+                       "Нето след данък ваучери", "Основа за данък върху карти и ваучери",
+                       "Основа за данък карти и ваучери",
+                       "Основа за данък върху карти с ваучери",
+                       # The income tax worked out again, not a final tax.
+                       "Окончателно ДДФЛ", "Нето след данък доход и ваучери",
+                       "Данък ваучери %", "Данък ваучери, %", "% данък ваучери",
+                       "Ставка данък ваучери", "Данък ваучери (ставка)",
+                       "Коеф. данък ваучери", "Процент данък ваучери", "% ДДФЛ", "ДДФЛ %",
+                       "Данък ваучери, проц.", "Данък ваучери (ст-ка)", "Данък ваучери - став.",
+                       # Final by its name and the income tax by its rate: neither is guessed.
+                       "Окончателен ДДФЛ 10%", "Окончателен данък (10%)",
+                       "Окончателен данък, 10 на сто",
+                       # The number of an article is no rate.
+                       "Ставка данък ваучери по чл. 38, ал. 16",
+                       "Данък ваучери за сметка на работодателя, %"):
+            check(P.classify(header) is None and not P.may_be_voucher_tax(header),
+                  f"„{header}“ is not a tax withheld from pay")
+        # The words fit the person's tax and the excess, or the company's own tax, alike.
+        # No concept is claimed; audit.py asks the net of the same rows which one it is.
+        for header in ("Данък ваучери за сметка на работодателя",
+                       "Данък върху ваучери за сметка на работодателя",
+                       "Данък ваучери (работодател)", "Данък ваучери - работодател",
+                       "Окончателен данък - социални разходи (ваучери)",
+                       "Данък върху разходите (ваучери)", "Удръжка за данък ваучери",
+                       # „и“ joins what is taxed, and the tax at the end says nothing about
+                       # who owes it: claimed, each of these stopped a correct file.
+                       "Данък върху разходите за карти и ваучери", "Данък карти и ваучери",
+                       "Данък върху карти и ваучери", "Данък върху карти с ваучери",
+                       "Данък социални разходи, вкл. ваучери",
+                       "Социални разходи (ваучери) - данък 10%",
+                       "Ваучери за сметка на работодателя - данък",
+                       "Ваучери над 102.26 (за данък)", "Ваучери над 102.26 (данък 7%)",
+                       "Превишение на ваучерите (за данък)", "Ваучери, облагаеми с данък",
+                       # A rate said in words, and its number: the rate or the amount at it.
+                       "Данък ваучери (ставка от 7%)", "Данък ваучери по ставка от 7%",
+                       "Данък ваучери (% 7)", "Данък ваучери (процент: 7)",
+                       "Данък ваучери (7-процентов)",
+                       "Данък върху ваучерите по ставката по чл. 38, ал. 16"):
+            check(P.classify(header) is None and P.may_be_voucher_tax(header),
+                  f"„{header}“ may be the voucher tax, and is left to the figures")
+        # The base of the income tax, said to be with or without the vouchers. Refused, the
+        # sheet was missing a required column and a correct file was blocked.
+        for header in ("Основа за данък (без ваучери)", "Данъчна основа (без ваучери)",
+                       "Данъчна основа за ДДФЛ (без ваучери)", "База за данък (без ваучери)",
+                       "Облагаема основа за данък, вкл. ваучери", "Данъчна основа + ваучери",
+                       "Основа за данък без окончателния данък",
+                       "Данъчна основа (без окончателен ДДФЛ)"):
+            check(P.classify(header) == "данъчна основа",
+                  f"„{header}“ is the income tax's own base")
+        check(P.classify("Основа за осигуровки (без ваучери)") != "данъчна основа",
+              "a base for contributions is not a taxable base")
+        for header, concept in (("НЕТО за изплащане (след данък ваучери)", "нето"),
+                                ("НЕТО преди удръжки и данък ваучери", "нето преди удръжки"),
+                                ("НЕТО за изплащане (след окончателен ДДФЛ)", "нето"),
+                                ("НЕТО преди удръжки (преди окончателен ДДФЛ)",
+                                 "нето преди удръжки"),
+                                ("За получаване (след окончателния ДДФЛ)", "нето"),
+                                ("Сума за получаване след данък ваучери", "нето"),
+                                ("Данък ваучери за изплащане", "данък ваучери")):
+            check(P.classify(header) == concept, f"„{header}“ is {concept}")
+        # „ДДФЛ“ beside a rate, a unit or „удържан“ is the income tax where no other column
+        # is. Unread, it left the sheet without a required column and stopped the audit.
+        def with_tax(*headers):
+            wb = G.clean()
+            ws = wb.active
+            col, = [c.column for c in ws[G.HEADER_ROW] if c.value == "ДДФЛ"]
+            ws.cell(G.HEADER_ROW, col, headers[0])
+            for k, header in enumerate(headers[1:], start=1):
+                ws.cell(G.HEADER_ROW, ws.max_column + 1, header)
+            path = os.path.join(tmp, "tax.xlsx")
+            G.save(wb, path)
+            sig, data = signals_for(path)
+            return sig, data["sheets"][0]
+
+        for header in ("ДДФЛ 10%", "ДДФЛ (10%)", "ДДФЛ - 10 %", "ДДФЛ 10,00%", "10% ДДФЛ",
+                       "ДДФЛ, 10 на сто", "ДДФЛ (лв.)", "ДДФЛ EUR", "ДДФЛ, €",
+                       "Удържан ДДФЛ", "Удържан ДДФЛ 10%", "Авансов ДДФЛ", "Месечен ДДФЛ",
+                       "ДДФЛ за месеца", "ДДФЛ сума", "ДДФЛ общо", "Удръжка ДДФЛ (10%)"):
+            sig, sheet = with_tax(header)
+            check(not sig and sheet["known"].get("данък", {}).get("header") == header,
+                  f"„{header}“ is the income tax when no other column is, got {sorted(sig)}")
+        # Other quantities that name the tax, and the tax at a rate that is not its own.
+        for header in ("ДДФЛ %", "% ДДФЛ", "(%) ДДФЛ", "Ставка ДДФЛ", "ДДФЛ ставка 10%",
+                       "Окончателен ДДФЛ 10%", "Основа за ДДФЛ",
+                       "Основа ДДФЛ 10%", "Доход преди ДДФЛ", "Нето след ДДФЛ",
+                       "ДДФЛ за връщане", "ДДФЛ 10% за връщане", "ДДФЛ за довнасяне",
+                       "ДДФЛ от началото на годината", "ДДФЛ предходен месец",
+                       "ДДФЛ за сметка на работодателя", "Без ДДФЛ", "ДДФЛ 7%", "Данък 7%",
+                       "ДДФЛ 10% / 7%"):
+            sig, sheet = with_tax(header)
+            check("данък" not in sheet["known"] and P.MISSING_REQUIRED in sig,
+                  f"„{header}“ is not guessed to be the income tax, got {sorted(sig)}")
+        # Beside the plain column it is a part of it, or its total: left unread, not a
+        # second „данък“ that stops a file which was read before.
+        for beside in ("ДДФЛ 10%", "Удържан ДДФЛ", "ДДФЛ общо", "ДДФЛ 7%", "Данък 7%"):
+            sig, sheet = with_tax("ДДФЛ", beside)
+            check(not sig & P.BLOCKING and sheet["known"]["данък"]["header"] == "ДДФЛ"
+                  and beside in sheet["unknown"],
+                  f"„ДДФЛ“ stays the tax beside „{beside}“, got {sorted(sig)}")
+        for beside in ("ДДФЛ 7%", "Данък 7%"):
+            sig, sheet = with_tax("ДДФЛ 10%", beside)
+            check(not sig & P.BLOCKING and sheet["known"]["данък"]["header"] == "ДДФЛ 10%"
+                  and P.may_be_voucher_tax(beside),
+                  f"„ДДФЛ 10%“ beside „{beside}“: the second is left to the figures")
+        sig, sheet = with_tax("ДДФЛ 10%", "Авансов ДДФЛ")
+        check(P.MISSING_REQUIRED in sig and "данък" not in sheet["known"],
+              "two such columns and no plain one: neither is guessed")
+        # A header that names both taxes is the income tax only where no other column speaks
+        # of one: beside „ДДФЛ 10%“ it is their total, and beside a tax nobody has read it may
+        # be. Taken by elimination, it put a wrong net on every correct row.
+        for headers, tax in (
+                (("Авансов ДДФЛ", "Окончателен ДДФЛ"), "Авансов ДДФЛ"),
+                (("ДДФЛ 10%", "Окончателен ДДФЛ"), "ДДФЛ 10%"),
+                (("ДДФЛ, лв.", "Окончателен ДДФЛ"), "ДДФЛ, лв."),
+                (("ДДФЛ 10%", "Окончателно ДДФЛ"), "ДДФЛ 10%"),
+                (("ДДФЛ 10%", "Данък ваучери 7%", "ДДФЛ 10% и ваучери 7%"), "ДДФЛ 10%"),
+                (("Данък ваучери 7%", "ДДФЛ 10% и ваучери 7%"), "ДДФЛ 10% и ваучери 7%"),
+                (("ДДФЛ 7%", "Данък върху доходите и ваучерите"),
+                 "Данък върху доходите и ваучерите"),
+                (("Данък върху доходите и ваучерите за храна", "Основа за ДДФЛ"),
+                 "Данък върху доходите и ваучерите за храна"),
+                # Its rate, its base, a relief and a code are no second tax. „% ДДФЛ“ read as
+                # the tax put a wrong net on every row.
+                *(((x, "Данък върху доходите и ваучерите"), "Данък върху доходите и ваучерите")
+                  for x in ("% ДДФЛ", "ДДФЛ %", "Ставка ДДФЛ", "Облагаем доход (ДДФЛ)",
+                            "Облекчения по чл. 22 (ДДФЛ)", "Код ДДФЛ", "Осн. ДДФЛ", "База ДДФЛ",
+                            "Доход преди ДДФЛ", "Нето след ДДФЛ")),
+                (("% ДДФЛ", "ДДФЛ 10% и ваучери 7%"), "ДДФЛ 10% и ваучери 7%"),
+                (("% ДДФЛ", "ДДФЛ 10%"), "ДДФЛ 10%"),
+                (("% ДДФЛ", "Начислен ДДФЛ"), None),
+                (("Окончателен ДДФЛ 10%", "Данък върху доходите и ваучерите"), None),
+                (("Окончателен ДДФЛ",), None),
+                (("ДДФЛ авансово", "Окончателен ДДФЛ"), None),
+                (("Начислен ДДФЛ", "Окончателен ДДФЛ"), None),
+                (("ДДФЛ от заплати", "Окончателен ДДФЛ"), None),
+                (("ДДФЛ авансово", "Данък ваучери 7%", "ДДФЛ 10% и ваучери 7%"), None),
+                (("Данък върху доходите и ваучерите", "ДДФЛ 10% и ваучери 7%"), None)):
+            sig, sheet = with_tax(*headers)
+            check(sheet["known"].get("данък", {}).get("header") == tax
+                  and (P.MISSING_REQUIRED in sig) == (tax is None)
+                  and P.DUPLICATE_CONCEPT not in sig,
+                  f"{headers}: the income tax is „{tax}“, got {sheet['known'].get('данък')}")
+        # A file stopped over a name it can be told says where to tell it.
+        with_tax("ДДФЛ авансово", "Окончателен ДДФЛ")
+        text, stop = P.report(signals_for(os.path.join(tmp, "tax.xlsx"))[1])
+        check(stop and "назови я в mapping.yaml, под `columns`" in text,
+              "a missing required column: the report names the mapping as the way on")
+        real, P.R.load_flat = P.R.load_flat, lambda *a: {}
+        try:
+            sig, sheet = with_tax("ДДФЛ 10%")
+        finally:
+            P.R.load_flat = real
+        check(P.MISSING_REQUIRED in sig and "данък" not in sheet["known"],
+              "with no tax rate in the reference, no rate says which tax it is")
+        check(P.classify("Ваучери за храна") is None,
+              "the vouchers themselves are not a tax on them")
+        for header in ("Данъчно облекчение за деца", "Облекчение за деца"):
+            check(P.classify(header) == "облекчение деца",
+                  f"„{header}“ is the monthly child relief")
+        for header in ("Облекчение за деца с увреждания",
+                       "Облекчение за дете с увреждане"):
+            check(P.classify(header) == "облекчение дете с увреждане",
+                  f"„{header}“ is the second relief, a separate amount")
+        # Neighbours of the relief that are other quantities. Claimed by a loose match
+        # they made a correct sheet name the relief twice, which blocks.
+        for header in ("Брой деца за облекчение", "Основа след облекчение за деца",
+                       "Доход след облекчение за деца", "Неизползвано облекчение за деца",
+                       "Декларация за облекчение за деца",
+                       "Облекчение за деца, натрупано от началото на годината"):
+            check(P.classify(header) not in ("облекчение деца",
+                                             "облекчение дете с увреждане"),
+                  f"„{header}“ is not the relief itself")
+        for pair in (("Облекчение за деца", "Облекчение за деца с увреждания"),
+                     ("Брой деца за облекчение", "Облекчение за деца"),
+                     ("Данък ваучери", "Ваучери за храна"),
+                     ("Данък ваучери", "Данък върху разходите (ваучери)"),
+                     ("Окончателен данък 7%", "Основа за окончателен данък"),
+                     ("Данък ваучери", "Ваучери над 102.26 (за данък)"),
+                     ("Данък ваучери", "Данък ваучери за сметка на работодателя"),
+                     ("Лични вноски за неплатен отпуск", "ЗО за неплатен отпуск"),
+                     ("Осигурителен доход неплатен отпуск",
+                      "Удръжка от заплата за неплатен отпуск"),
+                     ("Бруто неплатен отпуск", "Вноски работодател общо (неплатен отпуск)"),
+                     ("Обезщетение неизползван отпуск - дни",
+                      "Обезщетение неизползван отпуск - сума"),
+                     ("Обезщетение за неизползван отпуск /сума/",
+                      "Обезщетение за неизползван отпуск /дни/"),
+                     ("Обезщетение за неизползван отпуск",
+                      "Обезщетение за неизползван отпуск (бр.дни)"),
+                     ("Данък ваучери", "Данък върху разходите за карти и ваучери"),
+                     ("Данък ваучери", "Социални разходи (ваучери) - данък 10%")):
+            wb = G.clean()
+            ws = wb.active
+            end = ws.max_column
+            for k, header in enumerate(pair, start=1):
+                ws.cell(G.HEADER_ROW, end + k, header)
+            path = os.path.join(tmp, "pair.xlsx")
+            G.save(wb, path)
+            sig, _ = signals_for(path)
+            check(not sig & P.BLOCKING,
+                  f"„{pair[0]}“ beside „{pair[1]}“ does not stop the audit, "
+                  f"got {sorted(sig & P.BLOCKING)}")
+        # The compensation for unused leave owes no contributions; paid leave does. The
+        # everyday name of the first contains the name of the second.
+        check(P.classify("Обезщетение за неизползван платен отпуск")
+              == "обезщетение чл. 224", "чл. 224 is recognised by its everyday name")
+        # „неплатен отпуск“ beside another quantity makes its column a different one. Claimed
+        # as the plain one they blocked a correct sheet, which names both.
+        for header in ("Неплатен отпуск", "Неплатен отпуск (дни)", "Дни неплатен отпуск",
+                       "Календарни дни без неплатен отпуск",
+                       "Вноски работодател (без неплатен отпуск)",
+                       "Дни неплатен отпуск (без осигуровки)",
+                       "Лични вноски за неплатен отпуск", "Осигурителен доход неплатен отпуск",
+                       "Удръжка от заплата за неплатен отпуск", "Бруто неплатен отпуск",
+                       "Намаление основна заплата (неплатен отпуск)",
+                       "Лични вноски (болничен и неплатен отпуск)"):
+            check(P.classify(header) is None, f"„{header}“ is about unpaid leave")
+        # Named only to say it is left out, or counted in: the column is still what it says.
+        for header, concept in (("Отработени дни (без неплатен отпуск)", "отработени дни"),
+                                ("Отработени дни (без непл. отпуск)", "отработени дни"),
+                                ("Отработени дни (непл. отпуск изключен)", "отработени дни"),
+                                ("Отработени дни (вкл. неплатен отпуск)", "отработени дни"),
+                                ("Отработени дни + неплатен отпуск", "отработени дни"),
+                                ("Отработени дни с изключение на неплатен отпуск",
+                                 "отработени дни"),
+                                ("Бруто без неплатен отпуск", "бруто"),
+                                ("Основна заплата, намалена с неплатен отпуск", "основна"),
+                                ("Осигурителен доход (без платен и неплатен отпуск)",
+                                 "осиг. доход"),
+                                ("Платен отпуск (без неплатен)", "платен отпуск"),
+                                ("Дни отпуск (платен и неплатен)", "дни отпуск")):
+            check(P.classify(header) == concept, f"„{header}“ is {concept}")
+        # Where no other column of the sheet is the concept, a header that names it and says
+        # that unpaid leave is counted in or out is it: refused, a correct file was stopped
+        # for a column it has. Beside the plain column, or where the header is about the
+        # absence itself, it stays unread. The same for the income tax said to hold the other
+        # one, in words too loose to claim it by the name alone.
+        def instead(plain, header, beside=False):
+            wb = G.clean()
+            ws = wb.active
+            cell, = [c for c in ws[G.HEADER_ROW] if c.value == plain]
+            if beside:
+                ws.cell(G.HEADER_ROW, ws.max_column + 1, header)
+            else:
+                cell.value = header
+            path = os.path.join(tmp, "unpaid.xlsx")
+            G.save(wb, path)
+            sig, data = signals_for(path)
+            return sig, {m["header"] for m in data["sheets"][0]["known"].values()}
+
+        for plain, header in (
+                ("Отраб. дни", "Отработени дни (в т.ч. неплатен отпуск)"),
+                ("Отраб. дни", "Отработени дни с неплатен отпуск"),
+                ("Отраб. дни", "Брой отработени дни (в т.ч. неплатен отпуск)"),
+                ("Отраб. дни", "Общо отработени дни (в т.ч. неплатен отпуск)"),
+                ("Отраб. дни", "Общо отработени дни с неплатен отпуск"),
+                ("Отраб. дни", "Отработени дни, в това число неплатен отпуск"),
+                ("Отраб. дни", "Отработени дни и неплатен отпуск"),
+                ("БРУТО", "Общо бруто (с неплатен отпуск)"),
+                ("Отраб. дни", "Отработени дни (неплатен отпуск не се включва)"),
+                ("Отраб. дни", "Отработени дни / неплатен отпуск - коригирани"),
+                # Read before the list of joints was closed, and stopped by it (round 6).
+                ("Отраб. дни", "Отработени дни (в.т.ч. неплатен отпуск)"),
+                ("Отраб. дни", "Отработени дни (вт.ч. неплатен отпуск)"),
+                ("Отраб. дни", "Отработени дни (в т. ч. неплатен отпуск)"),
+                ("Отраб. дни", "Отработени дни (изкл. неплатен отпуск)"),
+                ("Отраб. дни", "Отработени дни (от които неплатен отпуск)"),
+                ("Отраб. дни", "Отработени дни, от тях неплатен отпуск"),
+                ("Отраб. дни", "Отработени дни (плюс неплатен отпуск)"),
+                ("Отраб. дни", "Отраб. дни (в т.ч. непл. отпуск)"),
+                ("Осигурителен доход", "Осигурителен доход (в.т.ч. неплатен отпуск)"),
+                ("Осигурителен доход", "Осигурителен доход (в т.ч. при неплатен отпуск)"),
+                ("Лични вноски общо", "Лични вноски (изкл. неплатен отпуск)"),
+                ("БРУТО", "Бруто, от които неплатен отпуск"),
+                ("БРУТО", "Бруто (с отчетен неплатен отпуск)"),
+                ("Основна за отработеното", "Основна заплата (удържан неплатен отпуск)"),
+                ("Осигурителен доход", "Осигурителен доход (платен и неплатен отпуск)"),
+                # Stopped by the same list a round later (round 7).
+                ("Отраб. дни", "Отработени дни (освен неплатен отпуск)"),
+                ("Отраб. дни", "Отработени дни (т.ч. неплатен отпуск)"),
+                ("Отраб. дни", "Отработени дни (в т-ч неплатен отпуск)"),
+                ("Отраб. дни", "Отработени дни (в които е неплатен отпуск)"),
+                ("Основна за отработеното", "Основна заплата, в която е неплатен отпуск"),
+                ("БРУТО", "Бруто, в което е неплатен отпуск"),
+                ("Отраб. дни", "Отработени дни (неплатен отпуск се изключва)"),
+                ("Отраб. дни", "Отработени дни (неплатен отпуск се приспада)"),
+                ("Отраб. дни", "Отработени дни (неплатен отпуск не е отчетен)"),
+                ("Отраб. дни", "Отработени дни (дните неплатен отпуск не се броят)"),
+                ("Отраб. дни", "Отработени дни (неплатен отпуск вкл.)"),
+                ("Отраб. дни", "Отработени дни (непл. отп. вкл.)"),
+                ("Отраб. дни", "Отработени дни (неплатен отпуск изкл.)"),
+                ("Отраб. дни", "Отработени дни (неплатен отпуск не се брои)"),
+                ("Отраб. дни", "Отработени дни (неплатен отпуск не участва)"),
+                ("Отраб. дни", "Отработени дни (неплатен отпуск - отделно)"),
+                ("Отраб. дни", "Отработени дни и непл. отпуск"),
+                ("Основна за отработеното", "Основна заплата (неплатен отпуск удържан)"),
+                ("ДДФЛ", "ДДФЛ 10%"), ("ДДФЛ", "Данък върху доходите и ваучерите"),
+                ("ДДФЛ", "Данък върху доходите и ваучерите за храна"),
+                ("ДДФЛ", "Данък 10% и данък ваучери 7%"), ("ДДФЛ", "ДДФЛ 10% и ваучери 7%"),
+                ("ДДФЛ", "Данък върху доходите и окончателен данък"),
+                ("ДДФЛ", "ДДФЛ авансово и ваучери"), ("ДДФЛ", "Данък заплата и ваучери"),
+                ("ДДФЛ", "Данък възнаграждения и ваучери"),
+                ("ДДФЛ", "Данък трудови правоотношения и ваучери"),
+                ("ДДФЛ", "ДДФЛ 10% / ваучери 7%"),
+                ("ДДФЛ", "Данък върху заплатата вкл. ваучери")):
+            sig, known = instead(plain, header)
+            check(not sig and header in known,
+                  f"„{header}“ is the column where no other one is, got {sorted(sig)}")
+            sig, known = instead(plain, header, beside=True)
+            check(not sig & P.BLOCKING and plain in known and header not in known,
+                  f"„{header}“ beside „{plain}“ is not a second one, got {sorted(sig)}")
+        for plain, header in (
+                ("Лични вноски общо", "Лични вноски за неплатен отпуск"),
+                ("Лични вноски общо", "Лични вноски (болничен и неплатен отпуск)"),
+                ("БРУТО", "Бруто неплатен отпуск"), ("БРУТО", "Бруто (неплатен отпуск)"),
+                ("Основна за отработеното", "Удръжка от заплата за неплатен отпуск"),
+                ("Отраб. дни", "Дни неплатен отпуск"),
+                # The real column may be there under a name nobody has seen: this one is not it.
+                ("Лични вноски общо", "Лични вноски при неплатен отпуск"),
+                ("Лични вноски общо", "Лични вноски ЗО неплатен отпуск"),
+                ("Лични вноски общо", "Лични вноски (ЗО при неплатен отпуск)"),
+                ("Лични вноски общо", "Лични вноски със ЗО за неплатен отпуск"),
+                ("Лични вноски общо", "Лични вноски за непл. отпуск"),
+                ("Лични вноски общо", "Лични вноски, от тях при неплатен отпуск"),
+                ("Лични вноски общо", "Лични вноски за неплатен отпуск, удържани"),
+                ("Лични вноски общо", "Лични вноски при неплатен отпуск - отделно"),
+                # A tax on something else, or at another rate, is not the income tax either.
+                ("ДДФЛ", "Общо данък карти и ваучери"), ("ДДФЛ", "Данък 7% и ваучери"),
+                ("ДДФЛ", "Окончателен данък доходи в натура и ваучери"),
+                ("ДДФЛ", "Данък доходи в натура и ваучери"),
+                ("ДДФЛ", "Данък 10% карти и ваучери"),
+                ("ДДФЛ", "Нето след данък доход и ваучери"),
+                ("ДДФЛ", "Данък карти за храна и ваучери за храна"),
+                ("ДДФЛ", "Данък доход от храна и ваучери"),
+                ("ДДФЛ", "Данък доходи от социални услуги и ваучери"),
+                ("ДДФЛ", "Данък доходи от придобивки и ваучери"),
+                ("ДДФЛ", "Данък облагаем доход и ваучери"),
+                ("ДДФЛ", "Основа за данък доход и ваучери"),
+                ("ДДФЛ", "Основа данък доходи и ваучери"),
+                ("ДДФЛ", "Осн. за данък доходи и ваучери"),
+                ("ДДФЛ", "Бруто преди данък доход и ваучери"),
+                ("ДДФЛ", "Разход за данък доходи и ваучери"),
+                ("ДДФЛ", "Данък върху доходите и ваучерите, %"),
+                ("ДДФЛ", "Окончателно ДДФЛ")):
+            sig, known = instead(plain, header)
+            check(P.MISSING_REQUIRED in sig and header not in known,
+                  f"„{header}“ is not „{plain}“, whatever else is missing")
+        # Nothing is stopped for a column that need not be there, so none is guessed.
+        for header in ("Клас сума с неплатен отпуск", "Платен отпуск, в т.ч. неплатен отпуск"):
+            check(P.required_beside_unpaid_leave(header) is None,
+                  f"„{header}“ is not a column a sheet must have")
+        # Whether the days worked hold the unpaid leave too, for audit.py's B1 and B5.
+        for header, counted in (("Отработени дни (в т.ч. неплатен отпуск)", True),
+                                ("Отработени дни (вкл. неплатен отпуск)", True),
+                                ("Отработени дни и неплатен отпуск", True),
+                                ("Отработени дни (неплатен отпуск се включва)", True),
+                                ("Отраб. дни (вкл. непл. отпуск)", True),
+                                ("Отраб. дни (в т.ч. неплат. отпуск)", True),
+                                ("Отработени дни (от които неплатен отпуск)", True),
+                                ("Отработени дни (плюс неплатен отпуск)", True),
+                                ("Отработени дни (изкл. непл. отпуск)", False),
+                                ("Отработени дни", False),
+                                ("Отработени дни (без неплатен отпуск)", False),
+                                ("Отработени дни с изключение на неплатен отпуск", False),
+                                ("Отработени дни (неплатен отпуск не е включен)", False),
+                                ("Отработени дни (неплатен отпуск не се включва)", False),
+                                ("Отработени дни (приспаднат неплатен отпуск)", False)):
+            check(P.counts_unpaid_leave(header) == counted,
+                  f"„{header}“ {'holds' if counted else 'does not hold'} the unpaid leave")
+        # „дни“ after a number or after „неизползвани“ says what the amount is paid for.
+        for header in ("Обезщетение чл. 224 за неизползвани дни отпуск",
+                       "Обезщетение по чл. 224 за неизползвани дни",
+                       "Обезщетение чл. 224 КТ (неползвани дни)",
+                       "Обезщетение по чл. 224 за неизползван отпуск, 5 дни",
+                       "Обезщетение чл. 224 (20 дни)", "Обезщетение чл. 224 за 12 дни",
+                       "Обезщетение чл. 224 за 5 раб. дни", "Обезщетение чл. 224 /5 дни/",
+                       "Обезщетение по чл. 224, ал. 1, 5 дни",
+                       "Обезщетение за дни неизползван отпуск",
+                       "Обезщетение за неизползван отпуск /сума/"):
+            check(P.classify(header) == "обезщетение чл. 224",
+                  f"„{header}“ is an amount")
+        for header in ("Обезщетение по чл. 224 (дни)", "Дни обезщетение неползван отпуск",
+                       "Обезщетение чл. 224 - дни", "Обезщетение чл. 224, брой дни",
+                       "Обезщетение чл. 224 - дни отпуск", "Обезщетение по чл. 224 дни",
+                       "Обезщетение за неизползван отпуск /дни/", "Обезщетение чл.224 [дни]",
+                       "Обезщетение за неизползван отпуск (бр.дни)",
+                       "Обезщетение за неизползван отпуск, раб.дни",
+                       "Обезщетение чл. 224, ал. 1 дни",
+                       # A year is not the number of days it is paid for.
+                       "Обезщетение неизползван отпуск 2026 г. дни",
+                       "Обезщетение неизползван отпуск 2026 дни",
+                       "Обезщетение неизползван отпуск 2026г. дни",
+                       "Неизползвани дни (обезщетение чл. 224)",
+                       "Бр. дни обезщетение чл. 224"):
+            check(P.classify(header) is None,
+                  f"„{header}“ is a day count, not the compensation")
         check(P.classify("Извънр. часове (раб. дни)") != "отработени дни",
               "an overtime-hours column is not mistaken for days worked")
         check(P.classify("Отработени часове") != "отработени дни",

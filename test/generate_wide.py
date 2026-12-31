@@ -111,8 +111,19 @@ LAST = ["Аврамов", "Бакалов", "Влахов", "Гошев", "Да�
 DEPARTMENTS = ["Разработка", "Внедряване", "Поддръжка", "Операции", "Администрация"]
 COMPANIES = ["Тестова Дигитал", "Пробна Софтуер", "Примерна Интеграции",
              "Демонстрационна Системи", "Условна Технолоджи"]
-MONTHS_BG = {6: "юни", 7: "юли", 8: "август", 9: "септември", 10: "октомври",
-             11: "ноември"}
+MONTHS_BG = dict(enumerate(
+    ["януари", "февруари", "март", "април", "май", "юни", "юли", "август", "септември",
+     "октомври", "ноември", "декември"], start=1))
+
+
+def months_for(year):
+    """The months a seed draws from. All twelve, except in 2026 and in a year without
+    rates: those seeds are what every paid eval transcript is graded against, and drawing
+    from a longer list would move every one of them.
+    """
+    if year in M.RATES_KNOWN_YEARS and year != 2026:
+        return list(range(1, 13))
+    return [6, 7, 8, 9, 10, 11]
 
 
 def _name(rnd, used):
@@ -540,7 +551,7 @@ def m_compensation_in_insurable(row, inp, regime, tzpb, policy, rnd):
     # that lands on a cap is pinned there by min() and the checker rightly refuses
     # to solve the composition of a capped row - the defect becomes invisible and
     # the seed fails as a miss.
-    if insurable >= min(v["max_insurable"] for v in M.REGIMES.values()) - 1.0:
+    if insurable >= min(M.caps_in_play(regime)) - 1.0:
         return None
     return _recompute_downstream(row, inp, regime, tzpb, policy,
                                  insurable=insurable), \
@@ -903,8 +914,7 @@ def m_base_from_other_salary(row, inp, regime, tzpb, policy, rnd):
     # A raise must not carry the row onto a cap: capped, its composition stops being
     # solvable, it leaves the sample the file's practice is inferred from, and a
     # defect already injected elsewhere can lose the voters it was gated on.
-    if new["Осигурителен доход"] >= min(v["max_insurable"]
-                                       for v in M.REGIMES.values()) - 1.0:
+    if new["Осигурителен доход"] >= min(M.caps_in_play(regime)) - 1.0:
         return None
     return new, {"A6_base_vs_contract"}
 
@@ -928,7 +938,7 @@ def m_insurable_unexplained(row, inp, regime, tzpb, policy, rnd):
         return None
     add_insurable, _ = M.additions_for(policy, in_kind, excess, work_base)
     expected = r2(work_base + row["Болнични (работодател)"] + add_insurable)
-    caps = [v["max_insurable"] for v in M.REGIMES.values()]
+    caps = M.caps_in_play(regime)
     if expected >= min(caps) - 1.0:
         return None                      # at a cap the composition is not solvable
     for _ in range(20):
@@ -1095,14 +1105,14 @@ def generate(seed, month=None, year=2026, bonus_in_base=None):
     eval needs it pinned, because a cloned skill has no plugin setting and applies the
     documented default."""
     rnd = random.Random(seed)
-    month = month or rnd.choice([6, 7, 8, 9, 10, 11])
+    month = month or rnd.choice(months_for(year))
     norm = M.working_days(year, month)
     # A year the reference file has no thresholds for is built the way a real payroll is
     # built every January: by copying last year's file forward, so it carries the last
     # published regime. Whether those thresholds still apply is exactly what the skill
     # cannot know, and the whole point of the fixture is that it must not guess.
     rates_known = year in M.RATES_KNOWN_YEARS
-    regime_id = M.regime_for(year, month) if rates_known else "H2"
+    regime_id = M.regime_for(year, month) if rates_known else M.LATEST_REGIME_ID
     regime = M.REGIMES[regime_id]
     tzpb = rnd.choice([0.4, 0.5, 0.7, 1.1])
     # One of the three readings of the excess, applied to the whole file. В is the
@@ -1127,7 +1137,7 @@ def generate(seed, month=None, year=2026, bonus_in_base=None):
             file_defects.append("F5_tzpb_below_due")
 
     cap_effective = regime["max_insurable"]
-    # Applying "the cap from the other half-year" presupposes a published cap for this
+    # Applying "the cap from the other period" presupposes a published cap for this
     # year to be wrong about. With no rates there is nothing to be wrong against, and
     # the finding the skill owes is that it cannot tell - not a violation.
     if rates_known and rnd.random() < 0.35:
@@ -1341,9 +1351,9 @@ def generate(seed, month=None, year=2026, bonus_in_base=None):
         year=year, month=month, norm_days=norm, regime=regime_id,
         rates_known=rates_known,
         max_insurable=regime["max_insurable"],
-        # The applicable rates an auditor legitimately has include both halves of the
-        # year - the checker needs the other cap to recognise B4 without assuming the
-        # regime table holds exactly two entries forever.
+        # The applicable rates an auditor legitimately has include the other half of the
+        # year, or last year's final cap when the year has one regime - the checker needs
+        # it to recognise B4 without assuming what the regime table holds.
         other_max_insurable=M.REGIMES[M.other_regime_id(regime_id)]["max_insurable"],
         min_insurable_self=regime["min_insurable_self"],
         tzpb_due=tzpb, policy=policy, hdr=HDR, total_row=total_row,
@@ -1360,7 +1370,8 @@ def generate(seed, month=None, year=2026, bonus_in_base=None):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--seed", type=int, default=1)
-    ap.add_argument("--month", type=int, default=None, choices=[6, 7, 8, 9, 10, 11])
+    ap.add_argument("--month", type=int, default=None, choices=range(1, 13),
+                    metavar="1-12")
     ap.add_argument("--year", type=int, default=2026,
                     help="a year outside RATES_KNOWN_YEARS builds the refusal fixture")
     a = ap.parse_args()

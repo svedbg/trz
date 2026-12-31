@@ -59,6 +59,9 @@ try:
 except ImportError:                                          # pragma: no cover
     sys.exit("openpyxl is required: pip install -r test/requirements.txt")
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import rates as R                                             # noqa: E402
+
 SKILL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STAVKI = os.path.join(SKILL_DIR, "references", "stavki.md")
 
@@ -75,6 +78,7 @@ MISSING_REQUIRED = "MISSING_REQUIRED"
 UNKNOWN_COLUMNS = "UNKNOWN_COLUMNS"
 DUPLICATE_CONCEPT = "DUPLICATE_CONCEPT"
 MID_YEAR_BOUNDARY = "MID_YEAR_BOUNDARY"
+YEAR_BOUNDARY = "YEAR_BOUNDARY"
 MAPPING_UNKNOWN_CONCEPT = "MAPPING_UNKNOWN_CONCEPT"
 MAPPING_COLUMN_ABSENT = "MAPPING_COLUMN_ABSENT"
 ERROR_CELLS = "ERROR_CELLS"
@@ -125,6 +129,13 @@ CONCEPTS = {
                                "доход за осигуряване"]),
     "данъчна основа": (True,  ["данъчна основа", "основа за данък",
                                "облагаема основа"]),
+    # From 2027 (чл. 38, ал. 16 and чл. 65, ал. 18 ЗДДФЛ): a final tax the employer
+    # withholds on food vouchers, separate from the 10% advance tax. Read as „данък“ it
+    # makes the sheet name the tax twice and DUPLICATE_CONCEPT stops the whole file.
+    # The spellings here are only the plain ones - the word order and the punctuation
+    # vary too much for a list, so final_tax_concept() decides the rest.
+    "данък ваучери":  (False, ["данък ваучери", "данък върху ваучери", "ддфл ваучери",
+                               "окончателен данък"]),
     "данък":          (True,  ["ддфл", "данък", "данък общ доход", "дод"]),
     "лични вноски":   (True,  ["лични вноски общо", "лични осигуровки",
                                "осигуровки лице", "лични вноски"]),
@@ -161,10 +172,18 @@ CONCEPTS = {
     # used - an unrecognised one here is exactly the false-positive risk K1 already
     # taught this file to fear, so audit.py refuses those checks outright rather than
     # guess when UNKNOWN_COLUMNS is non-empty (see analyse()).
+    #
+    # чл. 224 before „платен отпуск“: under its everyday name it contains that spelling,
+    # and the two are opposites - one is insurable income, the other owes no
+    # contributions at all (чл. 1, ал. 8, т. 7 НЕВДПОВ).
+    "обезщетение чл. 224": (False, ["обезщетение чл. 224", "обезщетение по чл. 224",
+                               "обезщетение за неизползван платен отпуск",
+                               "обезщетение неизползван платен отпуск",
+                               "обезщетение за неизползван отпуск",
+                               "обезщетение неизползван отпуск"]),
     "платен отпуск":  (False, ["платен отпуск", "възнаграждение за отпуск",
                                "сума платен отпуск"]),
     "бонус":          (False, ["бонус", "бонуси"]),
-    "обезщетение чл. 224": (False, ["обезщетение чл. 224", "обезщетение по чл. 224"]),
     "удръжка доброволно осиг.": (False, ["удръжка доброволно осиг. (лична)",
                                "удръжка доброволно осигуряване"]),
     "удръжка живот":  (False, ["удръжка застраховка живот (лична)",
@@ -172,6 +191,18 @@ CONCEPTS = {
     "удръжка карта":  (False, ["удръжка карта (лична част)"]),
     "карта работодател": (False, ["карта (за сметка на работодателя)"]),
     "доброволно здравно осиг. премия": (False, ["доброволно здравно осигуряване (премия)"]),
+    # чл. 22г1 ЗДДФЛ from 2027, § 3 ПЗР ЗДБРБ in 2026: the child relief taken monthly
+    # through the employer. No script computes with it - F7 is the model's check - but a
+    # sheet that shows it must not lose the insurable-income pass over an "unknown" column.
+    # The relief for a child with a disability (чл. 22г) is a second, separate amount and
+    # often a second column. Both are in EXACT_ONLY below.
+    "облекчение деца": (False, ["облекчение деца", "облекчение за деца",
+                               "данъчно облекчение деца", "данъчно облекчение за деца"]),
+    "облекчение дете с увреждане": (False, [
+        "облекчение дете с увреждане", "облекчение за дете с увреждане",
+        "облекчение деца с увреждания", "облекчение за деца с увреждания",
+        "данъчно облекчение за дете с увреждане",
+        "данъчно облекчение за деца с увреждания"]),
     # B1/B5 (2.18.0): the minimum wage is proportional to contracted time (chl 1 ал.2
     # НСОРЗ), and a part-time row compared against the full МРЗ is a false positive
     # audit.py's own suite-1 fixture caught directly - Стефка Ангелова, 4 hours a day,
@@ -179,6 +210,13 @@ CONCEPTS = {
     "часове на ден":  (False, ["раб. време (ч/ден)", "работно време (часове)",
                                "часове на ден", "договорени часове"]),
 }
+
+# Concepts recognised by their exact spelling and by nothing looser. No script computes
+# with them, so all a guess could do is claim a neighbour - „Брой деца за облекчение“,
+# „Основа след облекчение за деца“ - and turn a correct sheet into a blocking
+# DUPLICATE_CONCEPT. A header that is close but not exact stays an unknown column, which
+# is reported and does not block; the mapping names it if it matters.
+EXACT_ONLY = {"облекчение деца", "облекчение дете с увреждане"}
 
 # Concepts never written into the normalised extract. „име" is the payroll's personal
 # data; the extract is keyed by row instead, and the audit asks for a name only if a
@@ -294,12 +332,258 @@ class Mapping:
         return norm(header) in self.ignore
 
 
+# A tax word followed by one of these and then by the voucher or final tax: a column
+# that says what it does (or does not) include is the income tax itself, not the final
+# one. „ДДФЛ общо (вкл. данък ваучери)“, „Данък без ваучери“. The same for a base.
+# „и“ joins two nouns as easily, so it counts only straight after the tax or the base:
+# „ДДФЛ и ваучери“, and not „Данък карти и ваучери“.
+_WITH_OR_WITHOUT = (
+    r"(?:.*(?:\bвкл|\bс\b|\bсъс\b|\bплюс\b|\+|\bбез\b|\bслед\b|\bпреди\b)"
+    r"|(?:\W|\b(?:общ|общо|доход|месечен|за месеца)\b)*\bи\b).*(?:ваучер|\bокончател)")
+_BASE_WITH = re.compile(rf"\b(?:данък|ддфл|основа|осн|база)\b{_WITH_OR_WITHOUT}")
+_INCOME_TAX_WITH = re.compile(rf"\b(?:данък|ддфл)\b{_WITH_OR_WITHOUT}")
+# The same in looser words: something that only the income tax is said of, then a joint, then
+# the other tax. „Данък върху доходите и ваучерите“, „Данък 10% и данък ваучери 7%“. Loose
+# enough to be asked of the sheet, see names_both_taxes().
+_BOTH_TAXES = re.compile(
+    r"^(?!.*(?:карт|разход|социалн|придобив|хран|натура|нето|бруто|основа"
+    r"|\bосн\b|облагаем))"
+    r"(?=.*\b(?:данък|ддфл)\b)(?:(?!ваучер|\bокончател).)*"
+    r"(?:доход|заплат|възнагражд|трудов|авансов|(?<![\d.,])(?P<rate>\d+(?:[.,]\d+)?) ?%)"
+    r"(?:(?!ваучер|\bокончател).)*(?:\bи\b|\bвкл|\bс\b|\bсъс\b|\bплюс\b|[+/])"
+    r".*(?:ваучер|\bокончател)")
+# The first tax the header names is a tax on something in particular, not on the income.
+_TAX_ON_SOMETHING = re.compile(
+    r"(?:(?!\b(?:данък|ддфл)\b).)*\b(?:данък|ддфл)\b (?:(?:върху|в/у) (?!доход|общ)"
+    r"|за (?=карт|ваучер|храна|хран|социалн|придобив))")
+
+# The header ends in the tax, set apart from what it is charged on: „Ваучери над 102.26 -
+# данък 7%“ is the tax, „Ваучери над 102.26 (за данък)“ may be the excess.
+_ENDS_IN_THE_TAX = re.compile(r"[-–—:] ?(?:окончателен )?(?:данък|ддфл)(?: \d[\d.,]* ?%)?$")
+# What leaves open whether the column is the tax the person pays: the company's own
+# expense tax, the vouchers' cost, the excess the tax is charged on. „за сметка на
+# работодателя“ is said of the vouchers as often as of the tax; „удържан от работодателя“
+# only of the person's.
+_MAYBE_THE_COMPANYS = re.compile(r"разход|(?<!\bот )\b(?:работодател|дружеств|фирм)")
+_MAYBE_THE_EXCESS = re.compile(
+    r"облагаем|подлежащ|\bза (?:окончателен )?(?:данък|ддфл)\b"
+    r"|^(?:(?!\b(?:данък|ддфл)\b).)*(?:превишени|над \d)")
+NOT_A_TAX, MAYBE_THE_TAX = object(), object()
+
+
+# The word for a rate or a coefficient, with no number right beside it. „7%“ and „ставка 7%“
+# only say at what rate the amount is.
+_A_RATE = re.compile(
+    r"(?<!\d)(?<!\d )(?:%|\bпроц(?:ент\w*)?\b)|\bст(?:авк\w*|ав|-ка)\b(?!\W*\d)|\bкоеф")
+
+
+def _rate_alone(h):
+    """Whether the column holds a rate and no amount: „Данък ваучери %“, „% ДДФЛ“, „Ставка данък
+    ваучери“. Not where the header names the number too, or the way the tax is worked out:
+    „Данък ваучери (ставка от 7%)“, „Данък ваучери по ставката на чл. 38“."""
+    return bool(_A_RATE.search(h)) and not re.search(
+        r"\bпо ставк|(?<![\d.,])\d{1,2}(?:[.,]\d+)?(?![\d.,])", _ARTICLE.sub(" ", h))
+
+
+def _final_at_the_income_rate(h):
+    """„Окончателен ДДФЛ 10%“: final by its name, and the income tax by its rate. It is neither
+    the vouchers' tax nor, by its name alone, the income tax."""
+    said = {float(x.replace(",", ".")) for x in re.findall(r"(\d+(?:[.,]\d+)?) ?(?:%|на сто)", h)}
+    return ("ваучер" not in h and _income_tax_rate() in said
+            and bool(re.search(r"\bокончател(?:ен|ния|ният) (?:данък|ддфл)", h)))
+
+
+def names_both_taxes(header):
+    """Whether an unrecognised header is the income tax and the vouchers' tax in one amount,
+    in looser words than final_tax_concept() reads by itself. Asked of the sheet: beside any
+    other column named after a tax it is their total or a second look at one of them."""
+    h = re.sub(r"(ваучер\w*) за храна", r"\1", norm(header))
+    m = _BOTH_TAXES.search(h)
+    return bool(m) and not _rate_alone(h) and (
+        m["rate"] is None or float(m["rate"].replace(",", ".")) == _income_tax_rate())
+
+
+def final_tax_concept(h):
+    """What a normalised header says when it speaks of both a tax and the vouchers, or of
+    a final tax: „данък ваучери“, „данък“ (the income tax, said to include or leave out
+    the other one), „данъчна основа“ likewise, or None when it speaks of something else.
+
+    Decided from the words, not from a spelling list: „Данък (ваучери)“, „Ваучери -
+    данък 7%“ and „Окончателен данък 7%“ are one column under three names, and the
+    substring pass finds „данък“ inside each of them before anything else can match.
+
+    NOT_A_TAX for its base, its rate and a net after it. MAYBE_THE_TAX where the words fit the
+    tax and something beside it alike: no concept is claimed, and scripts/audit.py asks
+    the row's own net which one it is.
+    """
+    # The adjective only: „Окончателно ДДФЛ“ is the income tax, worked out again.
+    if not re.search(r"ваучер|\bокончател(?:ен|ния|ният) (?:данък|ддфл)", h):
+        return None
+    taxed = re.search(r"\b(?:данък|ддфл)\b", h)
+    if taxed and (_rate_alone(h) or _final_at_the_income_rate(h)):
+        return NOT_A_TAX
+    if re.search(r"основа|\bосн\b|\bбаза\b", h):
+        if not (taxed or re.search(r"данъчн|данъка", h)):
+            return None
+        with_it = _BASE_WITH.search(h) and not _TAX_ON_SOMETHING.match(h)
+        return "данъчна основа" if with_it else NOT_A_TAX
+    if not taxed:
+        return None
+    if re.search(r"\bнето\b|\bбруто\b", h) or re.search(
+            r"\bза (?:получаване|изплащане)\b", h[:taxed.start()]):
+        named = [c for c in ("нето", "нето преди удръжки")
+                 if any(" " in s and h.startswith(s) for s in CONCEPTS[c][1])]
+        return named[0] if named else NOT_A_TAX
+    if "зкпо" in h:
+        return NOT_A_TAX
+    if "разход" in h:
+        return MAYBE_THE_TAX
+    if _INCOME_TAX_WITH.search(h) and not _TAX_ON_SOMETHING.match(h):
+        return "данък"
+    if names_both_taxes(h):
+        return NOT_A_TAX
+    if _INCOME_TAX_WITH.search(h):
+        return MAYBE_THE_TAX
+    # Ending in the tax tells it from its excess, and says nothing about who pays it. A rate in
+    # words, „ставка от 7%“, may be all that the column holds.
+    if _MAYBE_THE_COMPANYS.search(h) or re.search(r"\bи ваучер", h) or _A_RATE.search(h) or (
+            _MAYBE_THE_EXCESS.search(h) and not _ENDS_IN_THE_TAX.search(h)):
+        return MAYBE_THE_TAX
+    return "данък ваучери"
+
+
+# „ДДФЛ“ or „Данък“ with nothing beside it but a rate, a unit, or a word that says it is
+# this month's tax withheld. A closed list on purpose: „ДДФЛ за връщане“, „Основа за ДДФЛ“
+# and „ДДФЛ %“ are other quantities.
+_TAX_AND_RATE = re.compile(
+    r"(?:(?:удържан|авансов|месечен|сума|удръжка|общо|за месеца|данък|ддфл|лв|eur|евро|€"
+    r"|\d+(?:[.,]\d+)? ?(?:%|на сто))(?:[\s.,:;()/-]+|$))+")
+
+
+def _tax_rate_said(h):
+    """(whether a normalised header is a bare tax, the rate it names or None)."""
+    h = re.sub(r"^[^\w%]+", "", h)           # „% ДДФЛ“ is the rate and not the tax
+    if not (_TAX_AND_RATE.fullmatch(h) and re.search(r"\b(?:данък|ддфл)\b", h)):
+        return False, None
+    said = {float(x.replace(",", ".")) for x in re.findall(r"(\d+(?:[.,]\d+)?) ?(?:%|на)", h)}
+    return len(said) < 2, next(iter(said), None)
+
+
+def _income_tax_rate():
+    return R.load_flat(SKILL_DIR).get("tax_rate_pct")
+
+
+def _at_another_rate(h):
+    """A bare tax at a rate that is not the income tax's: „ДДФЛ 7%“ beside „ДДФЛ 10%“."""
+    bare, rate = _tax_rate_said(h)
+    return bare and rate is not None and _income_tax_rate() not in (None, rate)
+
+
+def may_be_income_tax(header):
+    """Whether an unrecognised header is the income tax if no other column is. Asked of the
+    sheet and not of the header alone: beside a plain „ДДФЛ“, „ДДФЛ 10%“ is a part of it,
+    and claiming both would stop a correct file with DUPLICATE_CONCEPT. A rate the
+    reference does not confirm settles nothing."""
+    bare, rate = _tax_rate_said(norm(header))
+    return bare and (rate is None or rate == _income_tax_rate())
+
+
+# What a header may say of a tax without holding one: its base, a relief, a code, a net.
+_BESIDE_A_TAX = re.compile(
+    r"основа|\bосн\b|\bбаза\b|облагаем|облекч|\bкод\b|^(?:доход|нето)\b")
+
+
+def names_another_tax(header):
+    """Whether an unrecognised header speaks of a tax that is not the vouchers': „ДДФЛ
+    авансово“, „Начислен ДДФЛ“. No concept is claimed for it, and beside it no other column
+    is taken for the income tax by elimination. Its rate and its base are no tax."""
+    h = norm(header)
+    if not re.search(r"\b(?:данък|ддфл)\b", h) or _rate_alone(h) or _BESIDE_A_TAX.search(h):
+        return False
+    return _final_at_the_income_rate(h) or (
+        final_tax_concept(h) is None and not _at_another_rate(h))
+
+
+def may_be_voucher_tax(header):
+    """Whether an unrecognised header may still be the tax on the vouchers."""
+    h = norm(header)
+    return final_tax_concept(h) is MAYBE_THE_TAX or _at_another_rate(h)
+
+
+# „неплатен отпуск“ contains its opposite, and beside another quantity it makes that
+# quantity's own column into a different one: „Лични вноски за неплатен отпуск“. Only where
+# the header says the leave is left out, or merely counted in, is the column what the rest
+# of it says - and then it is read without the phrase.
+_NOT_PAID = r"\bнепл(?:ат(?:ен\w*)?)?\b"             # „неплатен“, „неплат.“, „непл.“
+_UNPAID = re.compile(rf"{_NOT_PAID}\.?(?: ?отп(?:уск\w*|\b\.?))?")
+_UNPAID_ASIDE = re.compile(
+    r"(?:\bбез\b|\bизвън\b|изключ|\bслед\b|\bминус\b|приспадн|намален[оаи]?\b|\bвкл|\+)"
+    rf".*{_NOT_PAID}|{_NOT_PAID}.*(?:изключен|приспаднат|включен)"
+    r"|^(?:дни )?отпуск\b.*\bплатен и неплатен")
+_PAID_LEAVE = {"платен отпуск", "дни отпуск"}
+_LEAVE_COMPENSATION = re.compile(r"обезщетение.*(?:неизползван|неползван|224)")
+_DAYS_FIRST = re.compile(
+    r"\bброй\b|\bбр\b\.? ?(?:\w+ )?дни\b|^(?:неизползвани |неползвани )?дни\b")
+_ARTICLE = re.compile(r"\b(?:чл|ал|т)\b\.? ?\d+\w*")
+_PAID_FOR_DAYS = re.compile(                         # „5 кал. дни“ and not „2026г. дни“
+    r"(?:\b\d{1,2} ?|\bза |\bнеизползвани |\bнеползвани )(?:[^\W\d]+\. ?)?дни\b")
+
+
+def _counts_days(h):
+    """Whether a header about the compensation for unused leave names its days and not its
+    money. „за неизползвани дни“ and „за 5 дни“ say what the amount is paid for; any other
+    „дни“ is the unit of the column, whatever brackets or dashes stand around it."""
+    if _DAYS_FIRST.search(h):
+        return True
+    return bool(re.search(r"\bдни\b", _PAID_FOR_DAYS.sub(" ", _ARTICLE.sub(" ", h))))
+
+
+# Unpaid leave said to be in the figure or out of it. Any other word before it - „за“, „при“,
+# nothing at all - makes the column one about the leave. So does another absence joined to it
+# by a bare „и“: „Лични вноски (болничен и неплатен отпуск)“. After „в т.ч.“ the rest of the
+# figure is there whatever word follows: „Осигурителен доход (в т.ч. при неплатен отпуск)“.
+# The same words count after the leave: „(неплатен отпуск не се брои)“.
+_UNPAID_AS_PART = re.compile(
+    r"(?:\b(?:в\.? ?)?т[.\- ]{0,2}ч\b\.?|\bв това число\b)\W*(?:\w+ ){0,3}" + _NOT_PAID
+    + r"|(?:включ\w*|\bвкл\b\.?|\bсъс?\b|\bс\b|\bбез\b|\bизвън\b|\bосвен\b|\bизкл\w*\.?"
+    r"|\bслед\b|\bминус\b|\bплюс\b|\b(?:от|в) (?:ко[ий]то|която|което|тях)\b|приспад\w*"
+    r"|намал\w*|\bудържан\w*)\W*(?:(?!за\b|при\b)\w+ ){0,2}" + _NOT_PAID
+    + rf"|(?<!\bза )(?<!\bпри ){_UNPAID.pattern}\W*(?:не )?(?:се |са |е )*"
+    r"(?:включ|вкл\b|изключ|изкл\b|приспад|отчет|удържан|участва|брои|броят|отделно)")
+_UNPAID_JOINED = re.compile(
+    rf"^(?!.*(?:болнич|майчин)).*(?:\bи\b|[+/]) ?{_NOT_PAID}")
+_UNPAID_LEFT_OUT = re.compile(
+    r"(?:\bбез\b|\bизвън\b|\bосвен\b|\bизкл|\bслед\b|\bминус\b|приспад|намал|\bудържан).*"
+    rf"{_NOT_PAID}|{_NOT_PAID}.*(?:\bне (?:се |са |е )*(?:включ|вкл\b|отчет|участва|бро[ия])"
+    r"|\bизкл|приспад|удържан|отделно)")
+
+
+def required_beside_unpaid_leave(header):
+    """The required concept of a header that also says it counts unpaid leave in or out, or
+    None: „Брой отработени дни (в т.ч. неплатен отпуск)“ is the days worked. For analyse(),
+    which takes it only where no other column of the sheet is that concept."""
+    h = norm(header)
+    if not (_UNPAID_AS_PART.search(h) or _UNPAID_JOINED.search(h)):
+        return None
+    concept = classify(_UNPAID.sub(" ", h))
+    return concept if concept in CONCEPTS and CONCEPTS[concept][0] and (
+        concept not in NEVER_EXTRACTED) else None
+
+
+def counts_unpaid_leave(header):
+    """Whether a count of days worked says that it holds the unpaid leave too. It is then no
+    proof that anybody worked the whole month."""
+    h = norm(header)
+    return bool(_UNPAID.search(h)) and not _UNPAID_LEFT_OUT.search(h)
+
+
 def classify(header, mapping=None):
     """The concept a header names, or None.
 
     The declared mapping wins outright - it is the company saying what its own column
     is, against which a guess has no standing. Then three passes, narrowest first:
-    exact spelling, substring, and every word of a spelling present in any order. The
+    exact spelling, substring, and every word of a spelling present in any order - with
+    the two withheld taxes told apart after the first, see final_tax_concept(). The
     last pass recognises „Болнични от работодател" as „Болнични (работодател)": real
     headers insert a preposition, a bracket or a unit into an otherwise standard name.
     """
@@ -313,12 +597,29 @@ def classify(header, mapping=None):
     for concept, (_, spellings) in CONCEPTS.items():
         if h in spellings:
             return concept
-    for concept, (_, spellings) in CONCEPTS.items():
+    tax = final_tax_concept(h)
+    if tax is NOT_A_TAX or tax is MAYBE_THE_TAX:      # nothing looser may claim it either
+        return None
+    if tax:
+        return tax
+    if _at_another_rate(h):
+        return None
+    if _UNPAID.search(h):
+        if not _UNPAID_ASIDE.search(h):
+            return None
+        h = _UNPAID.sub(" ", h)
+    compensation = _LEAVE_COMPENSATION.search(h)
+    if compensation and _counts_days(h):
+        return None                      # the days beside the amount, which has the concept
+    barred = EXACT_ONLY | (_PAID_LEAVE if compensation else set())
+    guessable = [(c, spellings) for c, (_, spellings) in CONCEPTS.items()
+                 if c not in barred]
+    for concept, spellings in guessable:
         for s in spellings:
             if len(s) >= 5 and s in h:
                 return concept
     words = set(re.findall(r"\w+", h))
-    for concept, (_, spellings) in CONCEPTS.items():
+    for concept, spellings in guessable:
         for s in spellings:
             # Tokens of four characters or more, and at least two of them. Three-letter
             # fragments are too generic to carry a match: „раб. дни" claimed
@@ -466,7 +767,7 @@ def analyse(path, mapping=None, kid=None, group=None, tzpb=None):
             info["signals"].append((NO_HEADER, score))
             continue
 
-        duplicates = {}
+        duplicates, unread = {}, []
         for c in range(1, (wv.max_column or 1) + 1):
             raw = wv.cell(header_row, c).value
             if raw is None or not str(raw).strip():
@@ -486,6 +787,21 @@ def analyse(path, mapping=None, kid=None, group=None, tzpb=None):
                     info["name_col"] = c
             else:
                 info["unknown"].append(text)
+                unread.append((c, text))
+        # A required column whose name says something more than its concept, only where it is
+        # the one that may be it. Two of them, or another tax nobody has read: which it is is
+        # not for a guess, and the file stops until the mapping says.
+        second_choice = {}
+        for c, text in unread:
+            concept = "данък" if may_be_income_tax(text) else required_beside_unpaid_leave(text)
+            second_choice.setdefault(concept, []).append((c, text))
+        if not any(names_another_tax(t) for _, t in unread):
+            second_choice.setdefault("данък", [(c, t) for c, t in unread if names_both_taxes(t)])
+        for concept, columns in second_choice.items():
+            if concept and concept not in info["known"] and len(columns) == 1:
+                (c, text), = columns
+                info["known"][concept] = {"col": c, "header": text}
+                info["unknown"].remove(text)
 
         if duplicates:
             info["signals"].append(
@@ -519,6 +835,12 @@ def analyse(path, mapping=None, kid=None, group=None, tzpb=None):
             for a, b in out["boundaries"]:
                 if a.year == y and a <= dt.date(y, m, 1) <= b and (a.month, a.day) != (1, 1):
                     info["signals"].append((MID_YEAR_BOUNDARY, f"{a:%d.%m.%Y}"))
+                    break
+                # The other place a copied sheet carries the wrong thresholds: January,
+                # built from December's file. January only - by February the file it is
+                # copied from is already this year's.
+                if m == 1 and a == dt.date(y, 1, 1):
+                    info["signals"].append((YEAR_BOUNDARY, f"{a:%d.%m.%Y}"))
                     break
 
         # Rows the reader does not see. Real exports hide them - a leaver, a correction,
@@ -722,6 +1044,10 @@ def report(data):
                 L.append(f"  - режимът за периода започва на {ssig[MID_YEAR_BOUNDARY]} — "
                          f"праговете се сменят в средата на годината; лист, копиран от "
                          f"предходния месец, носи чужди прагове (K8)")
+            if YEAR_BOUNDARY in ssig:
+                L.append(f"  - първи месец на режима от {ssig[YEAR_BOUNDARY]} — лист, "
+                         f"копиран от декември, може да носи миналогодишен праг. Сравни МРЗ, "
+                         f"тавана и МОД с реда за периода в stavki/mrz-mod.md (K8)")
 
         total = s["formula_cells"] + s["value_cells"]
         if NO_FORMULAS in ssig:
@@ -752,7 +1078,8 @@ def report(data):
                      f"раздели ги в работно копие, не в оригинала")
         if MISSING_REQUIRED in ssig:
             L.append(f"- **липсващи задължителни колони**: "
-                     f"{', '.join(ssig[MISSING_REQUIRED])}")
+                     f"{', '.join(ssig[MISSING_REQUIRED])}. Ако колоната е в листа под друго "
+                     f"име, назови я в mapping.yaml, под `columns`")
 
         absent = [c for c in DEPENDS if c not in s["known"]]
         if absent:
@@ -795,7 +1122,8 @@ def report(data):
     L.append("\n## Данни, които ги няма във файла\n")
     for label, value, why in (
             ("КИД на дружеството", data["kid"],
-             "без него B3 (МОД) е недостатъчни данни — не се сравнява с чужд бранш"),
+             "без него B3 (МОД) стига само до долната граница по група — не се сравнява "
+             "с чужд бранш"),
             ("квалификационна група", data["group"],
              "МОД се чете по група; редът от приложението към ЗБДОО се подава заедно с КИД"),
             ("ТЗПБ %", data["tzpb"],
