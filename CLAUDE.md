@@ -447,19 +447,31 @@ A false positive fails exactly like a miss.
   figure. What is in `ignore` excuses nobody as a benefit. One version worked it out from the
   name, the amount and the other rows, and the next review found four holes in it: „Допълнително
   здравно осигуряване“ was no benefit and „МОД“ was one, three benefits were one too many, and
-  three wrong rows proved that a file insures none. **Do not bring the guess back**; the finding
-  says when its difference is exactly a column in `ignore`, and the mapping answers it.
+  three wrong rows proved that a file insures none. **Do not bring the guess back.** What a
+  finding does say is which other answer the declared figure fits (`fits_if()`), over the
+  threshold, at the cap and beside a card too.
+  A wrong answer is as likely as a wrong row, and `question_answers()` is the one place for it:
+  where three rows, and two thirds of those that tell the answers apart, fit another answer to the
+  cent, every row on which it matters is a person's, those that agree with the mapping included.
+  It never makes a row right, and it must not: that would be the guess again. The price is that a
+  file which leaves an insured benefit out of three rows or more is asked about and not accused.
   The threshold is one for the person (`stavki/socialni-razhodi.md`), the health premium included.
   A row that is right only with a threshold for each benefit is a person's (`OWN_THRESHOLD`), and
-  so is one insured on a benefit without a day worked (`BENEFIT_ALONE`). A premium beside such a
-  benefit says nothing of what the file does with premiums (`shared`). The card and the premium
-  themselves stay out of the two lists: rows show what the file does with them, and F10 is about
-  the rows that differ.
+  so is one insured on a benefit without a day worked (`BENEFIT_ALONE`).
+  `premium_parts()` has the arithmetic of a premium beside such benefits. Left out by the file, it
+  may have used the threshold up before them or not, and both incomes are right. Where it is all
+  under the threshold, that and an insured premium are one amount, so the row shows nothing of what
+  the file does (`tells`); any other row with both votes and is judged. One version let no such row
+  do either, and every wrong one passed. The card and the premium themselves stay out of the two
+  lists: rows show what the file does with them, and F10 is about the rows that differ.
   Known and left as they are, by decision (review round 3): with a column nobody has named, B4 at
   another cap of the year keeps the cap as due though the income is known; a blank or text
-  „Осигурителен доход“ is only counted. `proverki/b.md` and `f.md` tell the reader. And two
-  mistakes in one row can hide each other: the leave twice in БРУТО, and a deduction for absence
-  as large that is in `ignore`, close to the cent.
+  „Осигурителен доход“ is only counted. `proverki/b.md` and `f.md` tell the reader. A row at the
+  cap of a contract salary with days off takes its income from БРУТО, and a БРУТО that is too
+  large (the leave twice, money in no column) reaches the cap with it: about half of such rows pass.
+  The coverage lists every row at the cap that was read this way. And two mistakes in one row can
+  hide each other: the leave twice in БРУТО, and a deduction for absence as large that is in
+  `ignore`, close to the cent.
   `accrued` is not trusted blindly: where most rows with leave do not close, nobody is accused on
   the strength of it (`denied`). Files that show a deduction for absence in a column of its own
   are neither of the two, and their rows stay with a person.
@@ -467,7 +479,8 @@ A false positive fails exactly like a miss.
   and owe different contributions. `run_known_income()` writes every sheet a second time for a
   company that answers, with the card in БРУТО or beside it, insured or not, and one more row
   declared wrong in one of the ways of `MISTAKES`; add a new way there before anything else.
-  `run_payments_known()` draws what that one does not: both years, a month without a day worked,
+  `run_payments_known()` draws what that one does not: both years, one answer about a benefit that
+  is wrong, a premium that one row treats against the others, a month without a day worked,
   figures declared at a cap and just under it, text and blank cells, an empty subtotal, up to
   three benefits under several names and in several places beside a health premium, columns in
   `ignore` that are no benefit, чл. 222, ал. 1 pay, чл. 224 pay that nobody has placed, a wrong
