@@ -278,7 +278,8 @@ A false positive fails exactly like a miss.
   Where two readings disagree on a figure, say the least of them and never pick. Every other row
   at the old cap goes to `stale_cap_unsettled` - or to `stale_cap_unread`, with the columns that
   decide it - and a person works it out. **Do not add a rule that infers the income of a row
-  that does not close**, however sure it looks. „Основна“ is the contract salary in some
+  that does not close**, however sure it looks; what settles one is `payments` in the mapping
+  (below), which is a statement and no inference. „Основна“ is the contract salary in some
   files; a deduction, a missing accrual and a payment in no column all move БРУТО the same
   way. Four rounds of review added such rules - from the days worked, from the tax and the
   net, from the other rows, from ignored columns - and each next round found correct rows
@@ -406,6 +407,20 @@ A false positive fails exactly like a miss.
   blocks rather than doing nothing quietly, and a mapping pointing at a column that is
   no longer there is reported as stale. The file holds headers and КИД only — no
   personal data — so it belongs in version control.
+- **`payments` in the mapping is the company's word, and the only thing that settles a row whose
+  accruals are not its БРУТО.** With the payments that owe no contributions listed,
+  `incomes_by_gross()` takes them out of БРУТО and what is left is the income, whatever
+  „Основна“ shows. It is asked only where `row_income()` has no answer, and only where the list
+  is there (`[]` says „none“; an empty key says nothing), every other amount on the row is in a
+  column somebody has named, and the net follows from that БРУТО. Anything else leaves the row
+  to a person, with the reason in `by_gross_unused`. Never fill the list from the header: чл.
+  222, ал. 1 and ал. 3 КТ have one name in most files and owe different contributions.
+  The figure is „поне“ below the new cap, because a БРУТО short of an accrual looks the same as
+  a contract salary. `ignore` is not trusted either: an amount left there may be a payment the
+  list has missed, so it can make a row right and lower the floor. Without that 12 of 504
+  wrong rows with one payment in `ignore` got a wrong due figure; it costs 25 exact ones in 714.
+  A header that is a concept by its exact name stops the file when a list contradicts it; a
+  guessed one gives way to the list. `run_known_income()` reads each of its sheets both ways.
 - **Hooks are opt-in:** `git config core.hooksPath .githooks` once.
 - **A fourth channel with no manifest.** `.agents/skills/trz-expert/SKILL.md` is what
   Codex CLI's repository-skill discovery finds — no plugin, no marketplace, just that

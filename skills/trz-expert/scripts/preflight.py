@@ -27,7 +27,8 @@ worse than an unauditable payroll is a tidied one. Merged cells are reported wit
 The mapping describes columns, and only columns. Internal wage rules, a КТД or the
 contracts are documents the audit reads as documents (C6); they are not layout, and
 folding them into mapping.yaml would turn a description of a spreadsheet into a second,
-unversioned copy of company policy.
+unversioned copy of company policy. `payments` is still about columns: which of those in БРУТО
+owe no contributions is a fact about the payment in each, and no header states it.
 
 The checks emit **signals** - machine-readable ids - and the Bulgarian report is
 rendered from them. That split is what lets the shape suite assert a planted defect is
@@ -81,6 +82,8 @@ MID_YEAR_BOUNDARY = "MID_YEAR_BOUNDARY"
 YEAR_BOUNDARY = "YEAR_BOUNDARY"
 MAPPING_UNKNOWN_CONCEPT = "MAPPING_UNKNOWN_CONCEPT"
 MAPPING_COLUMN_ABSENT = "MAPPING_COLUMN_ABSENT"
+MAPPING_PAYMENT_CONFLICT = "MAPPING_PAYMENT_CONFLICT"
+MAPPING_PAYMENT_ABSENT = "MAPPING_PAYMENT_ABSENT"
 ERROR_CELLS = "ERROR_CELLS"
 HIDDEN_SHEET = "HIDDEN_SHEET"
 HIDDEN_ROWS = "HIDDEN_ROWS"
@@ -105,7 +108,8 @@ BLANK_DATA_ROW = "BLANK_DATA_ROW"
 EXCEL_ERRORS = {"#N/A", "#REF!", "#DIV/0!", "#VALUE!", "#NAME?", "#NULL!", "#NUM!"}
 
 BLOCKING = {NO_HEADER, NO_PERIOD, MISSING_REQUIRED, DUPLICATE_CONCEPT,
-            MAPPING_UNKNOWN_CONCEPT, MAPPING_COLUMN_ABSENT, MULTIPLE_TOTALS_CANDIDATES}
+            MAPPING_UNKNOWN_CONCEPT, MAPPING_COLUMN_ABSENT, MAPPING_PAYMENT_CONFLICT,
+            MULTIPLE_TOTALS_CANDIDATES}
 
 # --------------------------------------------------------------- column vocabulary
 # concept -> (required, accepted header spellings). The canonical spellings are the ones
@@ -294,6 +298,14 @@ def regime_boundaries(path=STAVKI):
 
 
 # ------------------------------------------------------------------- phase 2: mapping
+# The two lists of `payments` in a mapping: what is in БРУТО under no concept of its own.
+WITHOUT, WITH = "without_contributions", "with_contributions"
+# Insurable under every reading: pay for work and paid leave (чл. 1, ал. 1 НЕВДПОВ) and the
+# employer's sick pay (чл. 3, ал. 1). No mapping can say otherwise.
+ALWAYS_INSURABLE = ("основна", "клас", "бонус", "платен отпуск", "болнични")
+COMPENSATION_224 = "обезщетение чл. 224"
+
+
 class Mapping:
     """A company's declared layout, so month two does not re-guess month one.
 
@@ -318,6 +330,26 @@ class Mapping:
         self.unknown_concepts = sorted(k for k in self.columns if k not in CONCEPTS)
         self._by_header = {norm(v): k for k, v in self.columns.items()
                            if k in CONCEPTS}
+        self._read_payments(raw.get("payments"))
+
+    def _read_payments(self, raw):
+        """`payments`: {list name: {normalised header: header}} of the lists that are there.
+        A list left empty after its colon says nothing; „[]“ says that there are none."""
+        raw = {} if raw is None else raw
+        lists = raw if isinstance(raw, dict) else {str(raw): None}
+        self.unknown_concepts += [f"payments: {k}" for k in lists if k not in (WITHOUT, WITH)]
+        self.payments = {
+            k: {norm(x): str(x).strip() for x in ([v] if isinstance(v, str) else v)}
+            for k, v in lists.items() if k in (WITHOUT, WITH) and v is not None}
+        without, with_ = self.payments.get(WITHOUT, {}), self.payments.get(WITH, {})
+        self.payment_conflicts = [
+            f"„{h}“ е и в двата списъка" for n, h in without.items() if n in with_] + [
+            f"„{h}“ е и в `ignore`" for n, h in {**without, **with_}.items()
+            if n in self.ignore]
+
+    def payment(self, header):
+        """WITHOUT or WITH for a header one of the two lists names, else None."""
+        return next((k for k, listed in self.payments.items() if norm(header) in listed), None)
 
     @classmethod
     def load(cls, path):
@@ -631,6 +663,21 @@ def classify(header, mapping=None):
     return None
 
 
+def _named_exactly(header, mapping):
+    """The concept a header is by the mapping's word or by a spelling of its own, else None."""
+    h = norm(header)
+    return mapping.concept_for(header) or next(
+        (c for c, (_, spellings) in CONCEPTS.items() if h in spellings), None)
+
+
+def _may_be_listed(concept, kind):
+    """Whether a column of this concept may stand in that list of `payments`: чл. 224 pay owes
+    no contributions, and listing it says that БРУТО holds it. Pay for work owes them, which is
+    then said twice."""
+    return (kind == WITHOUT and concept == COMPENSATION_224
+            or kind == WITH and concept in ALWAYS_INSURABLE)
+
+
 def sheet_period(sheet_name, ws):
     """(year, month) for a sheet, from its name or the first few cells, else None.
 
@@ -746,6 +793,7 @@ def analyse(path, mapping=None, kid=None, group=None, tzpb=None):
     if links:
         out["signals"].append((EXTERNAL_LINKS, len(links)))
 
+    conflicts = list(mapping.payment_conflicts)
     declared_headers = {norm(v) for v in mapping.columns.values()}
     seen_headers = set()
 
@@ -760,14 +808,15 @@ def analyse(path, mapping=None, kid=None, group=None, tzpb=None):
                 "period": sheet_period(name, wv), "rows": 0, "totals_row": None,
                 "known": {}, "unknown": [], "formula_cells": 0, "value_cells": 0,
                 "merged": [], "name_col": None, "signals": [], "first_row": None,
-                "uncached_cells": 0, "error_cells": [], "hidden_rows": []}
+                "uncached_cells": 0, "error_cells": [], "hidden_rows": [],
+                "payments": {WITHOUT: [], WITH: []}}
         out["sheets"].append(info)
 
         if header_row is None:
             info["signals"].append((NO_HEADER, score))
             continue
 
-        duplicates, unread = {}, []
+        duplicates, unread, listed = {}, [], []
         for c in range(1, (wv.max_column or 1) + 1):
             raw = wv.cell(header_row, c).value
             if raw is None or not str(raw).strip():
@@ -775,6 +824,12 @@ def analyse(path, mapping=None, kid=None, group=None, tzpb=None):
             text = str(raw).strip()
             seen_headers.add(norm(text))
             if mapping.ignored(text):
+                continue
+            kind, exact = mapping.payment(text), _named_exactly(text, mapping)
+            if kind and exact and not _may_be_listed(exact, kind):
+                conflicts.append(f"„{text}“ е „{exact}“, а стои в `{kind}`")
+            elif kind and not exact:
+                listed.append((c, text, kind))
                 continue
             concept = classify(text, mapping)
             if concept:
@@ -802,6 +857,16 @@ def analyse(path, mapping=None, kid=None, group=None, tzpb=None):
                 (c, text), = columns
                 info["known"][concept] = {"col": c, "header": text}
                 info["unknown"].remove(text)
+
+        # What the mapping lists as a payment is one, whatever its name resembles: „Годишен
+        # бонус“ beside „Бонус“ is a second payment and not the same concept twice. Where no
+        # other column is that concept, and the list agrees with it, it is the concept too.
+        for c, text, kind in listed:
+            concept = classify(text)
+            if _may_be_listed(concept, kind) and concept not in info["known"]:
+                info["known"][concept] = {"col": c, "header": text}
+            else:
+                info["payments"][kind].append({"col": c, "header": text})
 
         if duplicates:
             info["signals"].append(
@@ -921,6 +986,14 @@ def analyse(path, mapping=None, kid=None, group=None, tzpb=None):
     stale = sorted(declared_headers - seen_headers)
     if stale:
         out["signals"].append((MAPPING_COLUMN_ABSENT, stale))
+    if conflicts:
+        out["signals"].append((MAPPING_PAYMENT_CONFLICT, list(dict.fromkeys(conflicts))))
+    # Not blocking: a month may have no such payment. A column that only changed its name is
+    # an unrecognised one now, and no income is worked out over it.
+    absent = sorted(h for names in mapping.payments.values() for n, h in names.items()
+                    if n not in seen_headers)
+    if absent:
+        out["signals"].append((MAPPING_PAYMENT_ABSENT, absent))
     return out
 
 
@@ -1008,6 +1081,15 @@ def report(data):
         L.append(f"\n> **Описът сочи колони, които ги няма във файла**: "
                  f"{', '.join(sig[MAPPING_COLUMN_ABSENT])}. Или ведомостта е сменила "
                  f"формата си, или описът е остарял — и двете се оправят веднъж.\n")
+    if MAPPING_PAYMENT_CONFLICT in sig:
+        L.append(f"\n> **Описът си противоречи за плащанията**: "
+                 f"{'; '.join(sig[MAPPING_PAYMENT_CONFLICT])}. От тези списъци зависи върху "
+                 f"какво се дължат вноски — поправи ги, преди да тръгне одитът.\n")
+    if MAPPING_PAYMENT_ABSENT in sig:
+        L.append(f"\n> **Плащания от описа, които ги няма във файла**: "
+                 f"{', '.join('„' + h + '“' for h in sig[MAPPING_PAYMENT_ABSENT])}. Ако този "
+                 f"месец няма такова плащане, няма какво да се прави; ако колоната е сменила "
+                 f"името си, поправи го в описа.\n")
     hidden = [v for k, v in data["signals"] if k == HIDDEN_SHEET]
     if hidden:
         L.append(f"\n> **Скрити листове**: {', '.join('„' + h + '“' for h in hidden)}. "
@@ -1088,9 +1170,14 @@ def report(data):
         if UNKNOWN_COLUMNS in ssig:
             u = ssig[UNKNOWN_COLUMNS]
             L.append(f"- неразпознати колони ({len(u)}) — опиши ги в описа на колоните "
-                     f"или ги назови при подаването: "
+                     f"(плащане в БРУТО — под `payments`) или ги назови при подаването: "
                      + ", ".join(f"„{x}“" for x in u[:12])
                      + (" …" if len(u) > 12 else ""))
+        without = [m["header"] for m in s["payments"][WITHOUT]]
+        if without:
+            L.append(f"- без осигурителни вноски според описа: "
+                     f"{', '.join('„' + h + '“' for h in without)}. Твърди го дружеството — "
+                     f"свери всяко с чл. 1, ал. 8 НЕВДПОВ (stavki/bolnichni.md)")
         if ERROR_CELLS in ssig:
             e = ssig[ERROR_CELLS]
             L.append(f"- клетки с грешка ({len(e)}) — формула, която не се е получила; "
