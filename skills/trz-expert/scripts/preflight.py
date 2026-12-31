@@ -301,11 +301,12 @@ def regime_boundaries(path=STAVKI):
 
 # ------------------------------------------------------------------- phase 2: mapping
 # `payments` in a mapping: what only the company can say of БРУТО. The payments in it under no
-# concept of their own, by whether they owe contributions; where чл. 224 pay and the benefits
-# stand, which files count in БРУТО or show beside it; and what „Основна“ shows.
-WITHOUT, WITH = "without_contributions", "with_contributions"
+# concept of their own, by whether they owe contributions - none, all of them, or the pension
+# ones alone; where чл. 224 pay and the benefits stand, which files count in БРУТО or show
+# beside it; and what „Основна“ shows.
+WITHOUT, WITH, PENSION_ONLY = "without_contributions", "with_contributions", "pension_only"
 IN_GROSS, BESIDE_GROSS = "in_gross", "beside_gross"
-PAYMENT_LISTS = (WITHOUT, WITH, IN_GROSS, BESIDE_GROSS)
+PAYMENT_LISTS = (WITHOUT, WITH, PENSION_ONLY, IN_GROSS, BESIDE_GROSS)
 BASE_SALARY, CONTRACT, ACCRUED = "base_salary", "contract", "accrued"
 # Insurable under every reading: pay for work and paid leave (чл. 1, ал. 1 НЕВДПОВ) and the
 # employer's sick pay (чл. 3, ал. 1). A list that says otherwise of one of them by its exact
@@ -399,6 +400,11 @@ class Mapping:
     def payment(self, header):
         """The list of `payments` that names this header, else None."""
         return next((k for k, listed in self.payments.items() if norm(header) in listed), None)
+
+    def places_answered(self):
+        """Whether the company has said of both places what stands there, „[]“ for nothing. A
+        file with no card column has no cards then, and is not one that fails to show them."""
+        return bool(self.base_salary) and {IN_GROSS, BESIDE_GROSS} <= set(self.payments)
 
     @classmethod
     def load(cls, path):
@@ -722,27 +728,31 @@ def _named_exactly(header, mapping):
 def _may_be_listed(concept, kind):
     """Whether a column of this concept may stand in that list of `payments`. Pay for work owes
     contributions and чл. 224 pay does not, so there the list says it twice; `in_gross` and
-    `beside_gross` are for the three that files place differently."""
+    `beside_gross` are for the three that files place differently, and `pension_only` for a
+    payment that no concept is."""
     return (concept in PLACED if kind in (IN_GROSS, BESIDE_GROSS) else
-            concept == COMPENSATION_224 if kind == WITHOUT else concept in ALWAYS_INSURABLE)
+            concept == COMPENSATION_224 if kind == WITHOUT else
+            concept in ALWAYS_INSURABLE and kind == WITH)
 
 
 # чл. 1, ал. 8, т. 7 НЕВДПОВ takes both out of the insurable income, and чл. 222, ал. 1, which it
 # does not name, owes the pension contributions alone (stavki/bolnichni.md).
 _NEVER_INSURED = re.compile(r"\bчл\W*22[02]\b")
-_PENSION_ONLY = re.compile(r"\bчл\W*222\W+ал\W*1\b")
+_PENSION_PAY = re.compile(r"\bчл\W*222\W+ал\W*1\b")
 # Pay for work and sick pay under a name that no concept has: they owe contributions whatever a
 # list says. Not a list to be completed - what it misses is the company's word, and is printed.
-_ALWAYS_INSURED = re.compile(r"\bболничн|\b(?:нощен|извънреден) труд\b")
+# Food for the night shift and aid for a treatment are neither.
+_ALWAYS_INSURED = re.compile(
+    r"^(?!.*\b(?:храна|помощ|лечени)).*(?:\bболничн|\b(?:нощен|извънреден) труд\b)")
 _WHICH_PARAGRAPH = re.compile(r"\bчл\W*222\b(?!\W+ал)")
 
 
 def _doubt(header, concept, kind):
     """What the name of a listed column says against the list it stands in, else None."""
     h = norm(header)
-    if _PENSION_ONLY.search(h):
+    if _PENSION_PAY.search(h) and kind != PENSION_ONLY:
         return ("върху обезщетението по чл. 222, ал. 1 КТ се дължат само вноските за „Пенсии“ и "
-                "ДЗПО, затова не е в нито един от двата списъка")
+                f"ДЗПО — мястото му е в `{PENSION_ONLY}`")
     if kind == WITH and _NEVER_INSURED.search(h):
         return ("върху обезщетенията по чл. 220 и чл. 222, ал. 2–4 КТ не се дължат вноски (чл. 1, "
                 "ал. 8, т. 7 НЕВДПОВ)")
@@ -896,7 +906,8 @@ def analyse(path, mapping=None, kid=None, group=None, tzpb=None):
                 "known": {}, "unknown": [], "formula_cells": 0, "value_cells": 0,
                 "merged": [], "name_col": None, "signals": [], "first_row": None,
                 "uncached_cells": 0, "error_cells": [], "hidden_rows": [],
-                "payments": {WITHOUT: [], WITH: []}, "doubtful": [], "listed_concepts": []}
+                "payments": {WITHOUT: [], WITH: [], PENSION_ONLY: []}, "doubtful": [],
+                "listed_concepts": []}
         out["sheets"].append(info)
 
         if header_row is None:
@@ -920,7 +931,8 @@ def analyse(path, mapping=None, kid=None, group=None, tzpb=None):
                         f"„{text}“ стои в `{kind}`, а не е разпозната като обезщетение по чл. "
                         f"224, карта или премия за сметка на работодателя — ако е, кажи го под "
                         f"`columns`; друго плащане в БРУТО е за `{WITHOUT}` или `{WITH}`, а "
-                        f"друга колона извън него — за `ignore`")
+                        f"друга колона извън него — за `ignore`. Ако е придобивка, която "
+                        f"дружеството осигурява, редовете с нея остават за ръчна проверка")
             elif kind and exact and not _may_be_listed(exact, kind):
                 conflicts.append(
                     f"„{text}“ е „{exact}“, а стои в `{kind}` — {_belongs(exact)}")
@@ -1200,6 +1212,10 @@ def payments_said(base_salary, listed):
                  f"дължат вноските за „Пенсии“ и ДЗПО")
     if said[WITH]:
         L.append(f"- с осигурителни вноски според описа: {said[WITH]}")
+    if said[PENSION_ONLY]:
+        L.append(f"- само с вноски за „Пенсии“ и ДЗПО според описа: {said[PENSION_ONLY]}. Така е "
+                 f"за обезщетението по чл. 222, ал. 1 КТ (stavki/vnoski.md) — редовете със сума "
+                 f"там остават за ръчна проверка")
     if said[IN_GROSS]:
         L.append(f"- в БРУТО според описа: {said[IN_GROSS]}")
     if said[BESIDE_GROSS]:

@@ -172,6 +172,10 @@ A false positive fails exactly like a miss.
   `preflight.py`'s own `SKILL_DIR`-relative path to `stavki.md`, and the pre-commit
   hook's trigger regex - a change under `scripts/` that stops matching that regex would
   go untested locally again, the exact failure mode the move was meant to close.
+- **`audit.py`'s per-sheet work is the class `Sheet`**: `run()` calls the first pass (one row by
+  itself) and then the composition, and what both need is read once in `__init__`. Findings that
+  the second pass corrects are kept by index (`at_cap_b4`) and withdrawn by `None`, never deleted:
+  a deletion would move the indexes of the others.
 - **`scripts/audit.py` (2.18.0, extended 2.19.0 and 2.19.5) covers I1, I5 (narrow),
   I8, K2, B1, B4, B5, F5, and F1/F9/F10's insurable-income-side composition - not the
   rest of B/F/I/K.**
@@ -422,15 +426,28 @@ A false positive fails exactly like a miss.
   otherwise (`_doubt()`). A person's row is not „проверен“, and the report opens with it.
   An income taken from БРУТО carries no due figure, but for the cap where the declared income is
   over it: a missing accrual makes it too small and money in no column too large, and neither
-  shows. A payment under `with_contributions` that
-  alone takes a row over the old cap gets the same caution as a bonus (`late_in()`).
+  shows. A payment under `with_contributions` that alone takes a row over the old cap gets the
+  same caution as a bonus (`late_in()`).
+  With `payments` a row declared at the cap and a row of somebody who did not work a day are asked
+  about like any other. Without it both are passed over, and the findings of a file without it
+  must stay what they were before the section existed. A row at the cap is judged only if it stays
+  under with every benefit that the file is not known to leave out (`reaches_cap()`).
+  чл. 222, ал. 1 КТ has a list of its own (`pension_only`) and its rows are a person's: some
+  contributions are due on one income there and the rest on another.
+  Pay and benefits written as text are read. БРУТО, the net and what is between them are not, and
+  such a row is a person's (`not_a_number()`), because `net_confirms()` works on numbers.
+  An insured benefit that is neither a card nor a premium has no list, so a row that is over by
+  exactly such an amount in `ignore` is a person's - but not where it is money taken off
+  (`NOT_GIVEN`): the deduction for absence is what a contract salary insured whole is over by.
   `accrued` is not trusted blindly: where most rows with leave do not close, nobody is accused on
   the strength of it (`denied`). Files that show a deduction for absence in a column of its own
   are neither of the two, and their rows stay with a person.
   Never fill the lists from the headers: чл. 222, ал. 1 and ал. 3 КТ have one name in most files
   and owe different contributions. `run_known_income()` writes every sheet a second time for a
   company that answers, with the card in БРУТО or beside it, insured or not, and one more row
-  declared wrong in one of the ways of `mistakes`; add a new way there before anything else.
+  declared wrong in one of the ways of `MISTAKES`; add a new way there before anything else.
+  `run_payments_known()` draws what that one does not: both years, a month without a day worked,
+  figures declared at a cap, text and blank cells, columns that the file does not have.
 - **Hooks are opt-in:** `git config core.hooksPath .githooks` once.
 - **A fourth channel with no manifest.** `.agents/skills/trz-expert/SKILL.md` is what
   Codex CLI's repository-skill discovery finds — no plugin, no marketplace, just that

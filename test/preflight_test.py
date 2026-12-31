@@ -656,7 +656,7 @@ def main():
             if all(c.value != h for c in ws[G.HEADER_ROW]):
                 ws.cell(G.HEADER_ROW, ws.max_column + 1, h)
         G.save(wb, both)
-        W, O, IN, BESIDE = P.PAYMENT_LISTS
+        W, O, PENSION, IN, BESIDE = P.PAYMENT_LISTS
         pays = lambda without=(), with_=(), ignore=(), **more: P.Mapping({  # noqa: E731
             "payments": {"base_salary": "contract", W: without if isinstance(without, str) else
                          list(without), O: ["Годишен бонус", *with_], **more},
@@ -665,7 +665,7 @@ def main():
                       beside_gross=["Обезщетение чл. 224"])
         sig, data = signals_for(both, mapping=listed)
         got = {k: [m["header"] for m in v] for k, v in data["sheets"][0]["payments"].items()}
-        check(sig == set() and got == {W: ["Обезщетение чл. 220"],
+        check(sig == set() and got == {W: ["Обезщетение чл. 220"], PENSION: [],
                                        O: ["Нощен труд", "Годишен бонус"]},
               f"listed payments are recognised, a second bonus among them, got {sorted(sig)} {got}")
         text, _ = P.report(data)
@@ -698,6 +698,12 @@ def main():
                 ("чл. 224 pay beside БРУТО", pays(beside_gross=[comp]), False),
                 ("a card in БРУТО", pays(in_gross=[CARD]), False),
                 ("a bonus with contributions", pays((), [header["бонус"]]), False),
+                ("a payment with the pension ones", pays(pension_only=["Нощен труд"]), False),
+                ("a bonus with the pension ones", pays(pension_only=[header["бонус"]]), True),
+                ("чл. 224 pay with the pension ones", pays(pension_only=[comp]), True),
+                ("a card with the pension ones", pays(pension_only=[CARD]), True),
+                ("a payment with all and with the pension ones",
+                 pays((), ["Нощен труд"], pension_only=["Нощен труд"]), True),
                 ("one header, not in a list", pays("Обезщетение чл. 220"), False)):
             sig, data = signals_for(both, mapping=mapping)
             check((P.MAPPING_PAYMENT_CONFLICT in sig) == wanted
@@ -708,13 +714,17 @@ def main():
                       f"{label}: the report says so")
         check("мястото му е в `in_gross` или `beside_gross`" in P.report(
             signals_for(both, mapping=pays([CARD]))[1])[0], "and where the card belongs")
+        check("придобивка, която дружеството осигурява, редовете с нея остават за ръчна" in
+              P.report(signals_for(both, mapping=pays(beside_gross=["Нощен труд"]))[1])[0],
+              "and what becomes of an insured benefit that is neither")
         # Not blocking: the name only resembles something that the list contradicts. The rows
         # with an amount there are left to a person, see audit_test.py.
         guessed = os.path.join(tmp, "guessed.xlsx")
         wb = G.clean()
         ws = wb.active
         names = ("Бонуси 2027", "Болнични от работодателя", "Обезщетение чл. 222, ал. 1",
-                 "Обезщетение чл. 222")
+                 "Обезщетение чл. 222", "Безплатна храна - нощен труд",
+                 "Помощ за болнично лечение", "Лечение (болнично)")
         for h in names:
             ws.cell(G.HEADER_ROW, ws.max_column + 1, h)
         G.save(wb, guessed)
@@ -725,9 +735,19 @@ def main():
               and [m["header"] for m in data["sheets"][0]["doubtful"]] == list(names[:3]),
               f"a name against its list is asked about, got {sorted(sig)}, "
               f"{data['sheets'][0]['doubtful']}")
-        for line in ("„Бонуси 2027“ е в `without_contributions`, а прилича на „бонус“",
+        for line in ("ДЗПО — мястото му е в `pension_only`",
+                     "„Бонуси 2027“ е в `without_contributions`, а прилича на „бонус“",
                      "остават за ръчна проверка", "„Обезщетение чл. 222“: по коя алинея е?"):
             check(line in text, f"the report asks: {line}")
+        # In its own list the same payment raises nothing, and the report says what it is.
+        sig, data = signals_for(guessed, mapping=P.Mapping({"payments": {
+            "base_salary": "contract", W: list(names[3:]), O: list(names[:2]),
+            PENSION: [names[2]]}}))
+        text, _ = P.report(data)
+        check(sig == set() and [m["header"] for m in data["sheets"][0]["payments"][PENSION]]
+              == [names[2]] and f"само с вноски за „Пенсии“ и ДЗПО според описа: „{names[2]}“. "
+              "Така е за обезщетението по чл. 222, ал. 1 КТ" in text,
+              f"чл. 222, ал. 1 in `pension_only`, got {sorted(sig)}")
         # The only column that may be the bonus, and the only one for чл. 224 pay: listed, they
         # are payments and still those two concepts, which other checks ask for by name.
         only = os.path.join(tmp, "only.xlsx")
@@ -743,7 +763,7 @@ def main():
                     where: [names[P.COMPENSATION_224]], O: [names["бонус"]]})}))
             sheet = data["sheets"][0]
             check(sig == set() and {c: sheet["known"].get(c, {}).get("header") for c in names}
-                  == names and sheet["payments"] == {W: [], O: []},
+                  == names and sheet["payments"] == {W: [], O: [], PENSION: []},
                   f"a listed column stays the concept its name says, got {sorted(sig)}, "
                   f"{sheet['payments']}")
         # `payments` is read whole or not at all.
@@ -771,6 +791,13 @@ def main():
             m = P.Mapping({"payments": raw})
             check((m.payments, m.base_salary, m.payment_errors, m.payment_conflicts)
                   == ({}, None, [], []), f"{raw} answers nothing and stops nothing")
+        places = {"base_salary": "contract", W: []}
+        for more, wanted in (({}, False), ({IN: []}, False), ({BESIDE: []}, False),
+                             ({IN: [], BESIDE: None}, False), ({IN: [], BESIDE: []}, True),
+                             ({IN: [CARD], BESIDE: []}, True)):
+            check(P.Mapping({"payments": {**places, **more}}).places_answered() is wanted,
+                  f"{more}: both places are {'' if wanted else 'not '}answered")
+        check(P.Mapping({}).places_answered() is False, "and no answer is none")
         sig, data = signals_for(both, mapping=pays(["Обезщ. чл. 220"]))
         check(P.MAPPING_PAYMENT_ABSENT in sig and not P.blocked(data)
               and "„Обезщ. чл. 220“" in P.report(data)[0],
