@@ -2308,6 +2308,8 @@ def run_payments(tmpdir):
     expect("a premium alone is another matter", left + [dict(row(
         "Лице 2", 1600.00, 1650.00 - free), **{dzo: 50.00})],
         {A.F10_EXCESS_ASYMMETRY: (None, None)}, **shares)
+    expect("nor does it take a row to the cap, left out as it is", left + [dict(row(
+        "Лице 2", new - 10, new), **{dzo: 50.00})], {F1: (new, new - 10)}, **shares)
     # Nor do such rows show what the file does with a premium that stands alone.
     unsure = [dict(row(f"Лице {n}", 1500.00 + n, 1560.00 + n - free), **{life: 60.00, dzo: 20.00})
               for n in range(3, 6)]
