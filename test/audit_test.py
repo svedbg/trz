@@ -1241,12 +1241,37 @@ def run_2027(tmpdir):
                old + day * 4, [("Обезщетение чл. 222",)], composition=False,
                add=("Обезщетение чл. 222",))
     # чл. 224 pay beside the БРУТО, and чл. 222 pay as large as it and the leave together.
-    either_way("чл. 222 pay as large as the leave and the чл. 224 pay", [plain, dict(
-        row("Лице 2", old + day * 5, old, base=old), **{
-            "Отраб. дни": 18, "Дни платен отпуск": 2, "Платен отпуск": day * 2,
-            "Обезщетение чл. 224": day * 3, "Обезщетение чл. 222": day * 5})],
-        old + day * 2, [("Обезщетение чл. 222",)], composition=False,
-        add=("Обезщетение чл. 222",))
+    for kw in ({"composition": False}, {"mapping": {"ignore": ["Обезщетение чл. 222"]}}):
+        either_way("чл. 222 pay as large as the leave and the чл. 224 pay", [plain, dict(
+            row("Лице 2", old + day * 5, old, base=old), **{
+                "Отраб. дни": 18, "Дни платен отпуск": 2, "Платен отпуск": day * 2,
+                "Обезщетение чл. 224": day * 3, "Обезщетение чл. 222": day * 5})],
+            old + day * 2, [("Обезщетение чл. 222",)], add=("Обезщетение чл. 222",), **kw)
+    # The accruals close with an advance that is no part of them, by chance; the declared income
+    # closes with the payment that is.
+    either_way("an advance that makes the accruals close", [plain, dict(
+        row("Лице 2", old + 350, old, base=old), **{
+            "Платен отпуск": 100.00, "Обезщетение чл. 224": 50.00, "Обезщетение чл. 222": 300.00,
+            "Аванс": 200.00})],
+        old + 100, [("Обезщетение чл. 222",)], composition=False,
+        add=("Обезщетение чл. 222", "Аванс"))
+    # Two payments make its accruals close, and a third is as large as the leave: the three
+    # and the declared income are БРУТО too. This one was accused after round 7.
+    third = "Обезщетение чл. 220"
+    for kw in ({}, {"mapping": {"ignore": [third]}}):
+        either_way("a third payment as large as the leave", [plain, dict(
+            row("Лице 2", old + 300 + day * 7, old, base=old), **{
+                "Отраб. дни": 19, "Дни платен отпуск": 1, "Платен отпуск": day,
+                "Обезщетение чл. 224": day, "Помощ": 300.00, "Обезщетение чл. 222": day * 5,
+                third: day})],
+            old + day, [("Помощ", "Обезщетение чл. 222", third)], composition=False,
+            add=("Помощ", "Обезщетение чл. 222", third), **kw)
+    either_way("two payments as large as the leave together, beside a third", [plain, dict(
+        row("Лице 2", old + 300 + day * 5, old, base=old), **{
+            "Отраб. дни": 15, "Дни платен отпуск": 5, "Платен отпуск": day * 5, "Помощ": 300.00,
+            "Обезщетение чл. 222": day * 2 + 7, third: day * 3 - 7})],
+        old + day * 5, [("Помощ", "Обезщетение чл. 222", third)], composition=False,
+        add=("Помощ", "Обезщетение чл. 222", third))
     # Two columns of that amount: both are named.
     either_way("two columns as large as the leave", [plain, dict(leaver(4, 4), **{
         "Обезщетение чл. 224": 0, "Обезщетение чл. 222": day * 4, "Аванс": day * 4})],
@@ -1275,6 +1300,20 @@ def run_2027(tmpdir):
             expect(f"a salary of {salary:.2f} that may hold the leave of {leave_pay:.2f}",
                    [plain, twice], {B4: (old, due)}, add=("Обезщетение чл. 222",),
                    texts=(f"дължимо поне {salary:.2f}",) if due is None else (), **kw)
+    # A whole month of leave on a contract salary under the old cap, and night pay that nobody
+    # has named: over the cap only with it, and not by as much as the two salaries together.
+    aid, night = "Обезщетение чл. 222", "Нощен труд"
+    for salary, extra, due in ((old - 100, 160.00, None), (old - 100, 250.00, new),
+                               (old + 20, 30.00, None)):
+        for kw in ({}, {"mapping": {"ignore": [aid]}}):
+            month = dict(row("Лице 2", 2 * salary + extra, old, base=salary), **{
+                "Отраб. дни": 0, "Дни платен отпуск": 20, "Платен отпуск": salary, aid: salary,
+                night: extra})
+            least = salary if salary > old else salary + extra
+            expect(f"a month of leave on {salary:.2f}, {extra:.2f} of night pay", [plain, month],
+                   {B4: (old, due)}, composition=False, add=(aid, night),
+                   texts=(f"поне {least:.2f}", f"дължимо поне {least:.2f}") if due is None else (),
+                   **kw)
     # Pay named after its rate, its days or its hours is pay. It proves no БРУТО, and it is
     # not passed over: over the old cap only with it, or right to the cent with it.
     for header in ("Нощен труд 25%", "Извънреден труд 50%", "Труд в почивни дни",
@@ -1666,15 +1705,15 @@ def run_2027(tmpdir):
 
 def run_known_income(tmpdir, cases=200):
     """January sheets with one person declared at exactly December's cap, whose true income
-    is drawn first and the columns written from it: a contract or an accrued salary, leave,
-    a deduction for absence with either sign in one column or two, night pay, a payment that
-    owes nothing under several names, an advance taken off the net and the two parts of the
-    pension-fund contribution, each unread or ignored by the mapping, and чл. 224 pay for some,
-    in БРУТО or beside it, often for as many days as the leave taken. The payment that owes
-    nothing is often as large as the leave pay too, the night pay is named after its rate or
-    its days in some files, and some show one day's pay in a column of its own. The hand-built
-    rows above hold one or two of these at a time, and it was other combinations of them that
-    accused a correct row or passed over a wrong one.
+    is drawn first and the columns written from it: a contract or an accrued salary, leave for
+    some days or for the whole month, a deduction for absence with either sign in one column or
+    two, night pay, a payment that owes nothing under several names, an advance taken off the
+    net and the two parts of the pension-fund contribution, each unread or ignored by the
+    mapping, and чл. 224 pay for some, in БРУТО or beside it, often for as many days as the
+    leave taken. The payment that owes nothing is often as large as the leave pay too, the night
+    pay is named after its rate or its days in some files, and some show one day's pay in a
+    column of its own. The hand-built rows above hold one or two of these at a time, and it was
+    other combinations of them that accused a correct row or passed over a wrong one.
 
     F1 on the other rows is not asked about: pay in a column the mapping ignores, and a
     contract salary for part of a month, are what the composition pass cannot see.
@@ -1688,7 +1727,8 @@ def run_known_income(tmpdir, cases=200):
     said, wrong_rows, whole, two_ways = Counter(), 0, 0, 0
 
     def person(rng, name, contract, sign, night, aid, beside, income, stated):
-        leave_days, absent = rng.choice((0, 1, 2, 3, 4)), rng.choice((0, 0, 1, 2))
+        leave_days = rng.choice((0, 1, 2, 3, 4, 20))
+        absent = 0 if leave_days == 20 else rng.choice((0, 0, 1, 2))
         paid = {night: rng.choice((0, round(rng.uniform(20, 220), 2)))}
         klas = rng.choice((0, round(rng.uniform(20, 150), 2)))
         card = rng.choice((0, 30.00))
@@ -1703,7 +1743,8 @@ def run_known_income(tmpdir, cases=200):
         left = round(salary * unused / 20, 2)
         out = _y2027_row(name, round(income + paid[aid] + (0 if beside else left), 2), stated,
                          base=shown, card=card)
-        out.update({"Отраб. дни": 20 - leave_days - absent, "Дни платен отпуск": leave_days,
+        out.update({"Основна за отработеното": shown,
+                    "Отраб. дни": 20 - leave_days - absent, "Дни платен отпуск": leave_days,
                     "Платен отпуск": leave, "Клас сума": klas,
                     cut: sign * round(off - apart, 2), late: sign * apart,
                     cost: round(stated * 0.19, 2), "Обезщетение чл. 224": left, **paid,

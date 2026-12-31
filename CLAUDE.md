@@ -274,21 +274,24 @@ A false positive fails exactly like a miss.
   closes with the declared income too, and amounts nobody has named, those amounts are named and
   a person decides. A month of notice paid after a month of leave is a right row with a wrong
   one's figures. The same payment on a row that is over the old cap either way withholds only the
-  due figure (`leave_open`). Every other row at the old cap goes to `stale_cap_unsettled` - or to
-  `stale_cap_unread`, with the columns that decide it - and a person works it out. **Do not add a rule that infers the income of a
-  row that does not close**, however sure it looks. „Основна“ is the contract salary in some
+  due figure (`leave_open`): the smallest income the amounts allow is given as „поне“.
+  Where two readings disagree on a figure, say the least of them and never pick. Every other row
+  at the old cap goes to `stale_cap_unsettled` - or to `stale_cap_unread`, with the columns that
+  decide it - and a person works it out. **Do not add a rule that infers the income of a row
+  that does not close**, however sure it looks. „Основна“ is the contract salary in some
   files; a deduction, a missing accrual and a payment in no column all move БРУТО the same
   way. Four rounds of review added such rules - from the days worked, from the tax and the
   net, from the other rows, from ignored columns - and each next round found correct rows
   accused and wrong ones passed over by the rules before it. The price is accepted: more rows
   are named, some of them plainly wrong to a reader (a БРУТО over the old cap by itself).
   `run_known_income()` in `audit_test.py` draws the true income first and writes the columns
-  from it; when anything here changes, raise its `cases` to 3000 once. It fails on 2 of them
-  today (749 and 1611), both wrong rows given 2400.00 as the due figure for 2360.53 and 2393.93:
-  БРУТО closes by chance with the deduction, or with the day's rate, read as pay. What it does
-  not draw it cannot see: twice it failed on 1, and the same commit then failed on about a
-  hundred, once it drew leavers and the pension fund, and later a notice pay as large as the
-  leave.
+  from it; when anything here changes, raise its `cases` to 3000 once. It fails on none of the
+  first 3000 today and on 2 of the first 9000 (3243 and 5221): wrong rows given the new cap as
+  the due figure for a little less, because the deduction for absence happens to make БРУТО
+  close. Withholding the figure for every payment that could do this was measured: it
+  removed 2 of 4 such figures and 66 of 1237 right ones. What the test does not draw it cannot
+  see: three times it looked settled, and the same commit then failed once it drew leavers and
+  the pension fund, a notice pay as large as the leave, and a whole month of leave.
   *What a column holds is settled by the figures, not by its name.* The second and
   the third review of these rules each found headers the word lists of the fix before had
   misread, in both directions, and 3000 seeds agreed both times because the generator

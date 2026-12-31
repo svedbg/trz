@@ -902,12 +902,18 @@ def check(path, mapping=None, kid=None, group=None, tzpb=None):
                     shown = row_income(pay, *outside_gross(r), [
                         x for x in paid_in(unread, r, bruto) if not NOT_PAY.search(x[0])], bruto)
                     comp_224, benefits = outside_gross(r)
-                    either = [way for inside in {comp_224, 0} for way in (row_income(
-                        osig, inside, benefits, apart, bruto) or (0, []))[1] if way]
+                    either = {frozenset(way): way for inside in {comp_224, 0} for way in (
+                        row_income(osig, inside, benefits, apart, bruto) or (0, []))[1] if way}
+                    # Or beside the amounts that the accruals themselves needed to close.
+                    for way in shown[1] if shown else ():
+                        rest = [x for x in apart if x not in way]
+                        for part in (p for n in (1, 2) for p in combinations(rest, n)):
+                            if abs(pay - sum(v for _, v in part) - osig) <= TOL:
+                                either.setdefault(frozenset(way + part), way + part)
                     if shown and shown[0] > osig + TOL and either:
                         # Right if a part of „Основна“ was not earned, wrong if all of it was.
                         sheet_cov["stale_cap_either"][r] = (
-                            shown[0], [[h for h, _ in way] for way in either])
+                            shown[0], [[h for h, _ in way] for way in either.values()])
                     elif shown is None:
                         # Not its income - unless nothing on the sheet reaches the old cap,
                         # in БРУТО or in a column of either kind, and there is no question.
@@ -918,13 +924,18 @@ def check(path, mapping=None, kid=None, group=None, tzpb=None):
                             sheet_cov["stale_cap_fits"].append(r)
                     elif shown[0] > osig + TOL:
                         # A payment nobody has named, as large as the leave pay: „Основна“
-                        # may hold the leave already. The cap is an old one either way, and
-                        # the income is at least the smaller of the two.
+                        # may hold the leave already, and what else БРУТО needs to close may
+                        # be pay or not. Of the incomes this leaves over the old cap, the
+                        # smallest is all that is certain.
                         leave = value("платен отпуск", r)
-                        less = row_income(pay - leave, *outside_gross(r), apart, bruto)
-                        if leave and less and any(less[1]) and less[0] > osig + TOL:
+                        less = leave and row_income(pay - leave, *outside_gross(r), apart, bruto)
+                        possible = [round(less[0] + sum(v for _, v in part), 2)
+                                    for way in (less[1] if less else ())
+                                    for n in range(len(way)) for part in combinations(way, n)]
+                        least = min((x for x in possible if x > osig + TOL), default=pay)
+                        if least < pay:
                             leave_open.add(r)
-                            pay = less[0]
+                            pay = least
                         stale_rows[r] = (pay, value("болнични", r),
                                          value("бонус", r) if "бонус" in insurable else 0)
                     else:
