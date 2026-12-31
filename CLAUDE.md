@@ -431,14 +431,25 @@ A false positive fails exactly like a miss.
   With `payments` a row declared at the cap and a row of somebody who did not work a day are asked
   about like any other. Without it both are passed over, and the findings of a file without it
   must stay what they were before the section existed. A row at the cap is judged only if it stays
-  under with every benefit that the file is not known to leave out (`reaches_cap()`).
+  under with every benefit that the file is not known to leave out (`reaches_cap()`). One whose
+  income is open is passed over only if the least it may have earned gets there
+  (`least_income()`), else it is a person's: it was silent for one version, next to a text that
+  promised a person. A declared cap says „at least“: whatever is compared with it is compared as
+  `>=`, never as the sum that equals it.
   чл. 222, ал. 1 КТ has a list of its own (`pension_only`) and its rows are a person's: some
   contributions are due on one income there and the rest on another.
   Pay and benefits written as text are read. БРУТО, the net and what is between them are not, and
   such a row is a person's (`not_a_number()`), because `net_confirms()` works on numbers.
   An insured benefit that is neither a card nor a premium has no list, so a row that is over by
-  exactly such an amount in `ignore` is a person's - but not where it is money taken off
-  (`NOT_GIVEN`): the deduction for absence is what a contract salary insured whole is over by.
+  exactly such an amount in `ignore` is a person's - all of it, or what is over the tax-free
+  threshold as `stavki/socialni-razhodi.md` reads it (`insured_parts()`) - but not where it is
+  money taken off (`NOT_GIVEN`): the deduction for absence is what a contract salary insured
+  whole is over by. At the cap any benefit that gets the row there does, unless three rows or
+  more show that the file leaves it out (`left_uninsured()`).
+  Known and left as they are, by decision (review round 3): with a column nobody has named, B4 at
+  another cap of the year keeps the cap as due though the income is known; a blank or text
+  „Осигурителен доход“ is only counted; an insured benefit in `ignore` is in no due figure, and
+  the row that leaves it out passes for right. `proverki/b.md` and `f.md` tell the reader.
   `accrued` is not trusted blindly: where most rows with leave do not close, nobody is accused on
   the strength of it (`denied`). Files that show a deduction for absence in a column of its own
   are neither of the two, and their rows stay with a person.
@@ -447,7 +458,10 @@ A false positive fails exactly like a miss.
   company that answers, with the card in БРУТО or beside it, insured or not, and one more row
   declared wrong in one of the ways of `MISTAKES`; add a new way there before anything else.
   `run_payments_known()` draws what that one does not: both years, a month without a day worked,
-  figures declared at a cap, text and blank cells, columns that the file does not have.
+  figures declared at a cap and just under it, text and blank cells, an empty subtotal, a benefit
+  in `ignore` insured whole or in part, чл. 222, ал. 1 pay, чл. 224 pay that nobody has placed,
+  columns that the file does not have. Its first run with these found two more kinds of accused
+  rows that the review had not; run it with 3000 `cases` after a change here.
 - **Hooks are opt-in:** `git config core.hooksPath .githooks` once.
 - **A fourth channel with no manifest.** `.agents/skills/trz-expert/SKILL.md` is what
   Codex CLI's repository-skill discovery finds — no plugin, no marketplace, just that

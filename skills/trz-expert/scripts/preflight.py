@@ -1215,7 +1215,7 @@ def payments_said(base_salary, listed):
     if said[PENSION_ONLY]:
         L.append(f"- само с вноски за „Пенсии“ и ДЗПО според описа: {said[PENSION_ONLY]}. Така е "
                  f"за обезщетението по чл. 222, ал. 1 КТ (stavki/vnoski.md) — редовете със сума "
-                 f"там остават за ръчна проверка")
+                 f"там остават за ръчна проверка, освен ако доходът стига тавана и без нея")
     if said[IN_GROSS]:
         L.append(f"- в БРУТО според описа: {said[IN_GROSS]}")
     if said[BESIDE_GROSS]:
