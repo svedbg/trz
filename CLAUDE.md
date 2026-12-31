@@ -241,6 +241,9 @@ A false positive fails exactly like a miss.
   „Отработени дни (в т.ч. неплатен отпуск)“ and the other required concepts. Days that hold the
   unpaid leave do not say how long anybody worked, so B1/B5 are not compared on that sheet and
   `min_wage_gate` says so.
+  A rate is never the tax: „% ДДФЛ“ taken for it put a wrong net on every row. `_rate_alone()`
+  is the one place that tells „Ставка данък ваучери“ from „Данък ваучери (ставка от 7%)“, whose
+  number leaves it to the nets.
   In `voucher_tax_column()` the nets vote, one row one vote. Two thirds make the column the
   tax; only a sheet that closes without it on EVERY row makes it something else. Anything
   between leaves it open and names the rows (`voucher_tax_open`): the tax may have been
@@ -260,14 +263,19 @@ A false positive fails exactly like a miss.
   outside - and its sentence is built from `due`, never beside it.
   **One rule decides which rows it may judge** (`row_income()`): the recognised accruals are
   БРУТО to the cent, with the чл. 224 pay in, with or without the benefits, and with at most two
-  payments in columns nobody has named. Contributions, taxes, rates and counts are not payments
+  payments in columns nobody has named. Contributions, taxes, rates and counts prove no БРУТО
   (`NOT_PAY`): the 5% for the pension fund is one day's pay in a month of 20 working days, and
-  the row's own „№“ beside a night pay once closed a БРУТО. A word more in that list can only
-  leave a row to a person. The чл. 224 pay is never left out to make a row close: a leaver paid
-  for as many days as the leave taken has the two in one amount. Such a row is reported or it is
-  right. Every other row
-  at the old cap goes to `stale_cap_unsettled` - or to `stale_cap_unread`, with the columns
-  that decide it - and a person works it out. **Do not add a rule that infers the income of a
+  the row's own „№“ beside a night pay once closed a БРУТО. That is all `NOT_PAY` decides:
+  „Нощен труд 25%“ and „Труд в почивни дни“ are pay, and a column it matches is still counted
+  wherever counting it can only leave the row to a person. The чл. 224 pay is never left out to
+  make the accruals close: a leaver paid for as many days as the leave taken has the two in one
+  amount.
+  Such a row is reported or it is right, with one exception, `stale_cap_either`: where БРУТО
+  closes with the declared income too, and amounts nobody has named, those amounts are named and
+  a person decides. A month of notice paid after a month of leave is a right row with a wrong
+  one's figures. The same payment on a row that is over the old cap either way withholds only the
+  due figure (`leave_open`). Every other row at the old cap goes to `stale_cap_unsettled` - or to
+  `stale_cap_unread`, with the columns that decide it - and a person works it out. **Do not add a rule that infers the income of a
   row that does not close**, however sure it looks. „Основна“ is the contract salary in some
   files; a deduction, a missing accrual and a payment in no column all move БРУТО the same
   way. Four rounds of review added such rules - from the days worked, from the tax and the
@@ -275,10 +283,12 @@ A false positive fails exactly like a miss.
   accused and wrong ones passed over by the rules before it. The price is accepted: more rows
   are named, some of them plainly wrong to a reader (a БРУТО over the old cap by itself).
   `run_known_income()` in `audit_test.py` draws the true income first and writes the columns
-  from it; when anything here changes, raise its `cases` to 3000 once. It fails on 1 of them
-  today: a deduction of 239.81 beside unread pay of 141.71 and 98.10, which the figures cannot
-  tell apart. What it does not draw it cannot see: until it drew leavers and the pension fund it
-  failed on 1 as well, and the same commit fails on 103 with them.
+  from it; when anything here changes, raise its `cases` to 3000 once. It fails on 2 of them
+  today (749 and 1611), both wrong rows given 2400.00 as the due figure for 2360.53 and 2393.93:
+  БРУТО closes by chance with the deduction, or with the day's rate, read as pay. What it does
+  not draw it cannot see: twice it failed on 1, and the same commit then failed on about a
+  hundred, once it drew leavers and the pension fund, and later a notice pay as large as the
+  leave.
   *What a column holds is settled by the figures, not by its name.* The second and
   the third review of these rules each found headers the word lists of the fix before had
   misread, in both directions, and 3000 seeds agreed both times because the generator

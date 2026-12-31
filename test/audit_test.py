@@ -96,6 +96,16 @@ NO_FALSE_POSITIVE_IDS = ("F10_in_kind_asymmetry", "F10_excess_asymmetry")
 PARTIAL_RECALL_IDS = ("K2_amount_in_day_column",)
 
 
+def _rows_at_stale_cap(path, year):
+    """The rows declared at exactly the cap of the December before."""
+    old = A.R.for_period(A.SKILL_DIR, "max_insurable", year - 1, 12)
+    ws = openpyxl.load_workbook(path, data_only=True).active
+    col, = [c.column for c in ws[WIDE_HDR] if c.value == "Осигурителен доход"]
+    return {r for r in range(WIDE_HDR + 1, ws.max_row + 1)
+            if isinstance(ws.cell(r, col).value, (int, float))
+            and abs(ws.cell(r, col).value - old) < 0.005}
+
+
 def run_wide(seeds, year=2026):
     mapping = _wide_mapping()
     counts = {i: dict(tp=0, fn=0, fp=0) for i in FILE_LEVEL_IDS}
@@ -116,8 +126,7 @@ def run_wide(seeds, year=2026):
                         + c["composition_rows_skipped_no_work"]
                         + c["composition_rows_skipped_at_cap"]
                         + c["composition_rows_skipped_no_value"]
-                        + len(c["stale_cap_unsettled"]) + len(c["stale_cap_unread"])
-                        + len(c["stale_cap_fits"]))
+                        + sum(len(c[key]) for key in A.STALE_CAP_BY_HAND))
                 if total != c["rows_total"]:
                     mismatches.append(f"seed {seed} {c['sheet']}: coverage accounts "
                                       f"for {total} of {c['rows_total']} rows")
@@ -136,9 +145,10 @@ def run_wide(seeds, year=2026):
             # A cap of last year on the row whose БРУТО the same payroll leaves its чл. 224
             # pay out of: that row reads like a right one of a leaver with as many unused
             # days as days of leave, so it is named for a manual check and not judged. Only
-            # there, and only where it is named.
+            # there, only where it is named, and only if no other row is at that cap.
             named = {r for c in coverage for r in c["stale_cap_unsettled"]}
             if (i == "B4_cap_from_wrong_period" and injected and not found and named
+                    and named >= _rows_at_stale_cap(path, year)
                     and all((r, "K1_sum_omits_column") in expected_ids_at_row
                             for r in named)):
                 counts[i]["named"] = counts[i].get("named", 0) + 1
@@ -763,6 +773,19 @@ def run_2027(tmpdir):
     def expect(label, rows, expected, **kw):
         return _expect(f"2027: {label}", rows, expected, tmpdir, **kw)
 
+    def either_way(label, rows, income, ways, at=3, **kw):
+        """The row at the old cap whose БРУТО closes with its declared income too, and an
+        amount nobody has named: a question that names the amount, and no finding."""
+        cov = expect(label, rows, {}, **kw)
+        text = (f"дават {income:.2f}. БРУТО обаче се затваря и с декларирания доход, заедно с "
+                + " или с ".join(" и ".join(f"„{h}“" for h in way) for way in ways) + ". Ако")
+        if cov["stale_cap_either"] != {at: (round(income, 2), [list(w) for w in ways])} or \
+                any(cov[key] for key in A.STALE_CAP_BY_HAND if key != "stale_cap_either") or \
+                text not in A.coverage_report([cov]):
+            fail(f"2027: {label}: the amount that explains the row is not named - "
+                 f"{cov['stale_cap_either']}, {A.coverage_report([cov])}")
+        return cov
+
     def by_hand(label, rows, expected=None, **kw):
         """The third row is at the old cap and its accruals are not its БРУТО: named for a
         manual check, and neither accused nor passed over."""
@@ -823,7 +846,18 @@ def run_2027(tmpdir):
                             ("Брой отработени дни (вкл. неплатен отпуск)", True),
                             ("Общо отработени дни с неплатен отпуск", True),
                             ("Отработени дни (без неплатен отпуск)", False),
-                            ("Отработени дни (неплатен отпуск не се включва)", False)):
+                            ("Отработени дни (в които е неплатен отпуск)", True),
+                            ("Отработени дни (неплатен отпуск вкл.)", True),
+                            ("Отработени дни (неплатен отпуск не се включва)", False),
+                            ("Отработени дни (освен неплатен отпуск)", False),
+                            ("Отработени дни (неплатен отпуск не се брои)", False),
+                            ("Отработени дни (неплатен отпуск не участва)", False),
+                            ("Отработени дни (неплатен отпуск изкл.)", False),
+                            ("Отработени дни (неплатен отпуск не вкл.)", False),
+                            ("Отработени дни (неплатен отпуск не е отчетен)", False),
+                            ("Отработени дни (неплатен отпуск се приспада)", False),
+                            ("Отработени дни (неплатен отпуск удържан)", False),
+                            ("Отработени дни (неплатен отпуск - отделно)", False)):
         cov = expect(f"„{header}“", [plain, part], {} if counted else floors,
                      rename={"Отраб. дни": header})
         if (f"„{header}“ брои и неплатения отпуск" in A.coverage_report([cov])) != counted:
@@ -1180,6 +1214,108 @@ def run_2027(tmpdir):
                 [plain, dict(leaver(1, 2), **part, **{
                     "Обезщетение чл. 224": 0, "Обезщетение чл. 222": 2 * day})],
                 composition=False, add=("Обезщетение чл. 222", *part))
+    # Its pay is its БРУТО, and it is a right row: a leaver on a contract salary paid, in a
+    # column nobody has named, as much as the days of leave taken - a month of notice after a
+    # month of leave. A row whose salary was all earned has the same figures and is wrong, so
+    # the amount is named and a person decides.
+    for header in ("Обезщетение чл. 220", "Обезщетение чл. 222", "Обезщетение без осиг. вноски",
+                   "Помощ (5 дни)"):
+        for taken in (5, 20):
+            for parts in ({header: day * taken}, {header: day * taken - 40, "Помощ": 40.00}):
+                for kw in ({"composition": False}, {"mapping": {"ignore": list(parts)}}):
+                    either_way(f"„{header}“ of {taken} days' pay in {len(parts)}, "
+                               f"{'ignored' if 'mapping' in kw else 'unread'}",
+                               [plain, dict(leaver(taken, taken), **{
+                                   "Обезщетение чл. 224": 0}, **parts)],
+                               old + day * taken, [tuple(parts)], add=tuple(parts), **kw)
+        # Another amount says nothing about the row, and it is last year's cap.
+        expect(f"„{header}“ of another amount", [plain, dict(
+            row("Лице 2", old + 75, old, base=old), **{"Платен отпуск": 75.00, header: 60.00})],
+            {B4: (old, None)}, composition=False, add=(header,),
+            texts=(f"дължимо поне {old + 75:.2f}",))
+    # чл. 224 pay beside it stays out of the income, so it does not have to be explained.
+    both = dict(row("Лице 2", old + day * 13, old, base=old), **{
+        "Отраб. дни": 16, "Дни платен отпуск": 4, "Платен отпуск": day * 4,
+        "Обезщетение чл. 224": day * 9, "Обезщетение чл. 222": day * 4})
+    either_way("чл. 222 pay as large as the leave, and чл. 224 pay beside it", [plain, both],
+               old + day * 4, [("Обезщетение чл. 222",)], composition=False,
+               add=("Обезщетение чл. 222",))
+    # чл. 224 pay beside the БРУТО, and чл. 222 pay as large as it and the leave together.
+    either_way("чл. 222 pay as large as the leave and the чл. 224 pay", [plain, dict(
+        row("Лице 2", old + day * 5, old, base=old), **{
+            "Отраб. дни": 18, "Дни платен отпуск": 2, "Платен отпуск": day * 2,
+            "Обезщетение чл. 224": day * 3, "Обезщетение чл. 222": day * 5})],
+        old + day * 2, [("Обезщетение чл. 222",)], composition=False,
+        add=("Обезщетение чл. 222",))
+    # Two columns of that amount: both are named.
+    either_way("two columns as large as the leave", [plain, dict(leaver(4, 4), **{
+        "Обезщетение чл. 224": 0, "Обезщетение чл. 222": day * 4, "Аванс": day * 4})],
+        old + day * 4, [("Обезщетение чл. 222",), ("Аванс",)], composition=False,
+        add=("Обезщетение чл. 222", "Аванс"))
+    # A card is no such amount: every reading of it leaves the row over the old cap.
+    expect("a card as large as what is over the old cap",
+           [plain, row("Лице 2", old + 50, old, card=50.00)],
+           {B4: (old, None), F10: (None, None)}, texts=(f"поне {old + 50:.2f}",))
+    expect("a card as large as the leave", [plain, dict(
+        row("Лице 2", old + 520, old, base=old + 60, card=460.00), **{"Платен отпуск": 460.00})],
+        {B4: (old, new)}, composition=False, add=("Отдел",))
+    # Without the leave the pay is under the cap that is declared, which only the whole of it
+    # explains.
+    expect("a salary under the old cap that may hold the leave", [plain, dict(
+        row("Лице 2", old + 250, old, base=old - 50), **{
+            "Платен отпуск": 300.00, "Обезщетение чл. 222": 300.00})],
+        {B4: (old, new)}, composition=False, add=("Обезщетение чл. 222",))
+    # The same payment on a contract salary over the old cap: the cap is an old one whether or
+    # not the salary holds the leave, and the smaller income is all that is certain.
+    for salary, leave_pay, due in ((old + 60, 460.00, None), (old + 60, 500.00, None),
+                                   (new + 100, 500.00, new)):
+        for kw in ({"composition": False}, {"mapping": {"ignore": ["Обезщетение чл. 222"]}}):
+            twice = dict(row("Лице 2", salary + leave_pay, old, base=salary), **{
+                "Платен отпуск": leave_pay, "Обезщетение чл. 222": leave_pay})
+            expect(f"a salary of {salary:.2f} that may hold the leave of {leave_pay:.2f}",
+                   [plain, twice], {B4: (old, due)}, add=("Обезщетение чл. 222",),
+                   texts=(f"дължимо поне {salary:.2f}",) if due is None else (), **kw)
+    # Pay named after its rate, its days or its hours is pay. It proves no БРУТО, and it is
+    # not passed over: over the old cap only with it, or right to the cent with it.
+    for header in ("Нощен труд 25%", "Извънреден труд 50%", "Труд в почивни дни",
+                   "Възнаграждение за нощни часове"):
+        with_it = dict(row("Лице 2", old + 100, old, base=old - 50, card=150.00),
+                       **{header: 150.00})
+        cov = expect(f"over the old cap with „{header}“, a card of the same amount",
+                     [plain, with_it], {}, composition=False, add=(header,))
+        if cov["stale_cap_unread"] != {3: [[header]]}:
+            fail(f"2027: „{header}“ decides and is not named - {cov['stale_cap_unread']}")
+        fits = dict(row("Лице 2", old, old, base=old - 150), **{header: 150.00})
+        for kw in ({"composition": False}, {"mapping": {"ignore": [header]}}):
+            cov = expect(f"the old cap is the row's own sum with „{header}“", [plain, fits], {},
+                         add=(header,), **kw)
+            if cov["stale_cap_fits"] != [3] or cov["stale_cap_unsettled"] or \
+                    cov["stale_cap_unread"]:
+                fail(f"2027: a row right to the cent with „{header}“ is named")
+        if "2 от 3" in A.coverage_report([cov]) or \
+                "1 на стария таван, чиито съставки сами не показват дохода" not in \
+                A.coverage_report([cov]):
+            fail("2027: the coverage does not count the row the pass leaves out")
+    # A day's pay under any other name than „ставка“ closes nothing by itself either.
+    for header in ("Дневно възнаграждение", "Среднодневно възнаграждение", "Надница",
+                   "Универсален фонд", "Втори стълб"):
+        either_way(f"what is missing equals „{header}“",
+                   [plain, dict(leaver(1, 2), **{
+                       "Обезщетение чл. 224": 0, "Обезщетение чл. 222": 2 * day, header: day})],
+                   old + day, [("Обезщетение чл. 222",)], composition=False,
+                   add=("Обезщетение чл. 222", header))
+    # Every word of NOT_PAY by itself, and the pay that carries none of them.
+    for header in ("Лични вноски", "Осиг. работодател", "ТЗПБ", "ДЗПО", "Пенсионен фонд",
+                   "Фонд Безработица", "ДОО", "УПФ", "ППФ", "ЗО", "ОЗМ", "Данък общ доход", "ДДФЛ",
+                   "Часова ставка", "Коеф. СИРВ", "Клас %", "№", "Служебен номер", "Код",
+                   "Раб. дни", "Час", "Нощни часове", "Навършени години"):
+        if not A.NOT_PAY.search(header):
+            fail(f"2027: „{header}“ may prove a БРУТО")
+    for header in ("Нощен труд", "Извънреден труд", "Дежурства", "Доплащане замест.", "Помощ",
+                   "Обезщетение чл. 220", "Еднократна премия", "Празничен труд", "Зона А",
+                   "Прослужено", "Частично възнаграждение", "Кодирана надбавка"):
+        if A.NOT_PAY.search(header):
+            fail(f"2027: „{header}“ is pay, and proves no БРУТО")
     # Nor does a count: the row's own number and an unread payment closed it by chance.
     for count in ("№", "Служебен номер", "Код", "Раб. дни за месеца", "Нощни часове",
                   "Навършени години"):
@@ -1435,10 +1571,11 @@ def run_2027(tmpdir):
              [less(r, 3.50 if n == 1 else 0, **{excess: 50.00, own: 3.50})
               for n, r in enumerate(people)], (excess, own),
              {excess: ([], [2, 4, 5]), own: ([3], [2, 4, 5])}),
+            # Both explain the same nets, so neither is „the only one“ that does.
             ("one tax in two columns, withheld from all",
              [less(r, 3.50 + n, **{third: 3.50 + n, own: 3.50 + n})
               for n, r in enumerate(people)], (third, own),
-             {third: ([2, 3, 4, 5], []), own: ([2, 3, 4, 5], [])}),
+             {third: ([2, 3, 4, 5], [], own), own: ([2, 3, 4, 5], [], third)}),
             ("two columns, each withheld from another person",
              [less(people[0], 3.50, **{third: 3.50}), less(people[1], 4.50, **{own: 4.50}),
               dict(people[2], **{third: 5.50}), dict(people[3], **{own: 6.50})], (third, own),
@@ -1447,12 +1584,15 @@ def run_2027(tmpdir):
             cov = expect(f"{label}, „{order[0][:12]}“ first", rows, {}, composition=False,
                          add=order, drop=("Данък ваучери",))
             lines = A.coverage_report([cov])
-            if cov["voucher_tax_open"] != [(h, *want[h]) for h in order] or any(
+            # Asked about once: a column left open is not also „not withheld“.
+            if cov["voucher_tax_open"] != [(h, *want[h][:2]) for h in order] or \
+                    cov["voucher_tax_unwithheld"] or any(
                     (f"„{h}“ е данък върху ваучери за сметка на лицето: нетото се затваря само "
-                     f"с тази колона на редове {', '.join(map(str, only))}"
+                     f"с тази колона" + "".join(f" или с „{o}“" for o in other)
+                     + f" на редове {', '.join(map(str, only))}"
                      + (f", а на редове {', '.join(map(str, rest))} без нея" if rest else ". Ако")
                      if only else f"„{h}“ е данък върху ваучери за сметка на лицето: нетата")
-                    not in lines for h, (only, rest) in want.items()):
+                    not in lines for h, (only, rest, *other) in want.items()):
                 fail(f"2027: {label}: {cov['voucher_tax_open']}")
         # And a net wrong for another reason is wrong, with no figure called due over a column
         # that may be the tax.
@@ -1530,29 +1670,32 @@ def run_known_income(tmpdir, cases=200):
     a deduction for absence with either sign in one column or two, night pay, a payment that
     owes nothing under several names, an advance taken off the net and the two parts of the
     pension-fund contribution, each unread or ignored by the mapping, and чл. 224 pay for some,
-    in БРУТО or beside it, often for as many days as the leave taken. The hand-built rows above hold one or two of these at a time, and it was
-    other combinations of them that accused a correct row or passed over a wrong one.
+    in БРУТО or beside it, often for as many days as the leave taken. The payment that owes
+    nothing is often as large as the leave pay too, the night pay is named after its rate or
+    its days in some files, and some show one day's pay in a column of its own. The hand-built
+    rows above hold one or two of these at a time, and it was other combinations of them that
+    accused a correct row or passed over a wrong one.
 
     F1 on the other rows is not asked about: pay in a column the mapping ignores, and a
     contract salary for part of a month, are what the composition pass cannot see.
     """
     old = A.R.for_period(A.SKILL_DIR, "max_insurable", 2026, 12)
     new = A.R.for_period(A.SKILL_DIR, "max_insurable", 2027, 1)
-    night, cut, late, cost, advance = ("Нощен труд", "Удръжка за отсъствия",
-                                       "Удръжка за закъснения", "Вноски работодател ДОО+ТЗПБ",
-                                       "Аванс")
+    cut, late, cost, advance, rate = (
+        "Удръжка за отсъствия", "Удръжка за закъснения", "Вноски работодател ДОО+ТЗПБ", "Аванс",
+        "Дневно възнаграждение")
     fund = {"ДЗПО - лице": M.EMPLOYEE["upf"], "ДЗПО - работодател": M.EMPLOYER_UPF}
-    said, wrong_rows, whole = Counter(), 0, 0
+    said, wrong_rows, whole, two_ways = Counter(), 0, 0, 0
 
-    def person(rng, name, contract, sign, aid, beside, income, stated):
+    def person(rng, name, contract, sign, night, aid, beside, income, stated):
         leave_days, absent = rng.choice((0, 1, 2, 3, 4)), rng.choice((0, 0, 1, 2))
-        paid = {night: rng.choice((0, round(rng.uniform(20, 220), 2))),
-                aid: rng.choice((0, round(rng.uniform(50, 400), 2)))}
+        paid = {night: rng.choice((0, round(rng.uniform(20, 220), 2)))}
         klas = rng.choice((0, round(rng.uniform(20, 150), 2)))
         card = rng.choice((0, 30.00))
         by_days = round(income - paid[night] - klas, 2)      # the work and the leave
         salary = round(by_days * 20 / (20 - absent), 2)
         leave = round(salary * leave_days / 20, 2)
+        paid[aid] = rng.choice((0, round(rng.uniform(50, 400), 2), leave))
         off = round(salary - by_days, 2)
         apart = round(off * rng.choice((0, 0, 0.4)), 2)
         shown = salary if contract else round(by_days - leave + off, 2)
@@ -1565,29 +1708,34 @@ def run_known_income(tmpdir, cases=200):
                     cut: sign * round(off - apart, 2), late: sign * apart,
                     cost: round(stated * 0.19, 2), "Обезщетение чл. 224": left, **paid,
                     **{h: round(stated * pct / 100, 2) for h, pct in fund.items()},
-                    advance: sign * rng.choice((0, 100.00, 250.00, 500.00))})
+                    advance: sign * rng.choice((0, 100.00, 250.00, 500.00)),
+                    rate: round(salary / 20, 2)})
         return out
 
     for seed in range(cases):
         rng = random.Random(f"known income {seed}")
         contract, sign, wrong = rng.random() < 0.5, rng.choice((1, -1)), rng.random() < 0.5
+        night = rng.choice(("Нощен труд", "Нощен труд 25%", "Труд в почивни дни"))
         aid = rng.choice(("Обезщетение чл. 222", "Обезщетение без осиг. вноски", "Еднократна помощ"))
         income = round(old + rng.choice((rng.uniform(3, 95), rng.uniform(100, 900))), 2) \
             if wrong else old
-        file = (contract, sign, aid, rng.random() < 0.25)
+        file = (contract, sign, night, aid, rng.random() < 0.25)
+        with_rate = rng.random() < 0.3
         rows = [person(rng, f"Лице {n}", *file, pay, pay) for n, pay in enumerate(
             round(rng.uniform(900, 2200), 2) for _ in range(rng.choice((1, 2, 4))))]
         rows.append(person(rng, "Лице X", *file, income, old))
         rng.shuffle(rows)
         at = 2 + [r["Име"] for r in rows].index("Лице X")
-        x, extra = rows[at - 2], (night, aid, cut, late, cost, advance, *fund)
+        x, extra = rows[at - 2], (night, aid, cut, late, cost, advance, *fund) + (
+            (rate,) if with_rate else ())
         mapped = rng.random() < 0.5
         path = _y2027_book(os.path.join(tmpdir, "known.xlsx"), rows, add=extra)
         findings, coverage = A.check(
             path, PF.Mapping({"ignore": list(extra)} if mapped else {}), "62", "3", 0.4)
         about = [f for f in findings if f["id"] == A.B4_ABOVE_MAX_INSURABLE or (
             f["id"] == A.F1_INSURABLE_UNEXPLAINED and f["row"] == at)]
-        named = at in coverage[0]["stale_cap_unsettled"] or at in coverage[0]["stale_cap_unread"]
+        cov = coverage[0]
+        named = any(at in cov[key] for key in A.STALE_CAP_BY_HAND if key != "stale_cap_fits")
         where = f"2027 known income, case {seed}: {income:.2f} declared as {old:.2f}"
         if [f for f in about if f["row"] != at or not wrong]:
             fail(f"{where}: a correct row is accused - {about[0]['text']}")
@@ -1597,17 +1745,24 @@ def run_known_income(tmpdir, cases=200):
         if wrong and not about and not named:
             fail(f"{where}: neither found nor named")
         # Naming every row would pass all of the above. One whose recognised pay is its БРУТО
-        # to the cent has nothing to be asked about: it is reported or it is right.
+        # to the cent has nothing to be asked about: it is reported or it is right - unless
+        # БРУТО is the declared income and the amounts named with it, to the cent as well.
+        for way in cov["stale_cap_either"].get(at, (0, ()))[1]:
+            two_ways += 1
+            left = x["Обезщетение чл. 224"]
+            if min(abs(x["БРУТО"] - old - sum(x[h] for h in way) - v) for v in (0, left)) > 0.02:
+                fail(f"{where}: БРУТО is said to close with {way}, and does not")
         closes = abs(x["БРУТО"] - x["Основна за отработеното"] - x["Клас сума"]
                      - x["Платен отпуск"] - x["Обезщетение чл. 224"]) < 0.005
-        if closes and named or closes and wrong and not about:
+        if closes and at not in cov["stale_cap_either"] and (named or wrong and not about):
             fail(f"{where}: its pay is its БРУТО and it is {'named' if named else 'passed over'}")
         whole += closes
         wrong_rows += wrong
         said["a finding with the due figure" if due else "a finding" if about else
              "named" if named else "silent"] += 1
-    if whole < cases / 25:
-        fail(f"2027 known income: only {whole} rows whose pay is their БРУТО - {dict(said)}")
+    if whole < cases / 25 or not two_ways:
+        fail(f"2027 known income: only {whole} rows whose pay is their БРУТО, {two_ways} that "
+             f"close two ways - {dict(said)}")
     print(f"ok   2027: {cases} sheets with a known income, {wrong_rows} wrong, {whole} whose "
           f"pay is their БРУТО -> {dict(said)}")
 

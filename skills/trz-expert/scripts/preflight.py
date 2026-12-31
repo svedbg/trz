@@ -346,7 +346,8 @@ _INCOME_TAX_WITH = re.compile(rf"\b(?:данък|ддфл)\b{_WITH_OR_WITHOUT}")
 # the other tax. „Данък върху доходите и ваучерите“, „Данък 10% и данък ваучери 7%“. Loose
 # enough to be asked of the sheet, see names_both_taxes().
 _BOTH_TAXES = re.compile(
-    r"^(?!.*(?:карт|разход|социалн|придобив|хран|натура|нето|бруто|основа|облагаем))"
+    r"^(?!.*(?:карт|разход|социалн|придобив|хран|натура|нето|бруто|основа"
+    r"|\bосн\b|облагаем))"
     r"(?=.*\b(?:данък|ддфл)\b)(?:(?!ваучер|\bокончател).)*"
     r"(?:доход|заплат|възнагражд|трудов|авансов|(?<![\d.,])(?P<rate>\d+(?:[.,]\d+)?) ?%)"
     r"(?:(?!ваучер|\bокончател).)*(?:\bи\b|\bвкл|\bс\b|\bсъс\b|\bплюс\b|[+/])"
@@ -370,9 +371,26 @@ _MAYBE_THE_EXCESS = re.compile(
 NOT_A_TAX, MAYBE_THE_TAX = object(), object()
 
 
-# A rate or a coefficient, and no amount: „Данък ваучери %“, „Ставка данък ваучери“. With its
-# number beside it - „7%“, „ставка 7%“ - it only says at what rate the amount is.
-_A_RATE = re.compile(r"(?<!\d)(?<!\d )(?:%|\bпроцент)|\bставк\w*\b(?!\W*\d)|\bкоеф")
+# The word for a rate or a coefficient, with no number right beside it. „7%“ and „ставка 7%“
+# only say at what rate the amount is.
+_A_RATE = re.compile(
+    r"(?<!\d)(?<!\d )(?:%|\bпроц(?:ент\w*)?\b)|\bст(?:авк\w*|ав|-ка)\b(?!\W*\d)|\bкоеф")
+
+
+def _rate_alone(h):
+    """Whether the column holds a rate and no amount: „Данък ваучери %“, „% ДДФЛ“, „Ставка данък
+    ваучери“. Not where the header names the number too, or the way the tax is worked out:
+    „Данък ваучери (ставка от 7%)“, „Данък ваучери по ставката на чл. 38“."""
+    return bool(_A_RATE.search(h)) and not re.search(
+        r"\bпо ставк|(?<![\d.,])\d{1,2}(?:[.,]\d+)?(?![\d.,])", _ARTICLE.sub(" ", h))
+
+
+def _final_at_the_income_rate(h):
+    """„Окончателен ДДФЛ 10%“: final by its name, and the income tax by its rate. It is neither
+    the vouchers' tax nor, by its name alone, the income tax."""
+    said = {float(x.replace(",", ".")) for x in re.findall(r"(\d+(?:[.,]\d+)?) ?(?:%|на сто)", h)}
+    return ("ваучер" not in h and _income_tax_rate() in said
+            and bool(re.search(r"\bокончател(?:ен|ния|ният) (?:данък|ддфл)", h)))
 
 
 def names_both_taxes(header):
@@ -381,7 +399,7 @@ def names_both_taxes(header):
     other column named after a tax it is their total or a second look at one of them."""
     h = re.sub(r"(ваучер\w*) за храна", r"\1", norm(header))
     m = _BOTH_TAXES.search(h)
-    return bool(m) and not _A_RATE.search(h) and (
+    return bool(m) and not _rate_alone(h) and (
         m["rate"] is None or float(m["rate"].replace(",", ".")) == _income_tax_rate())
 
 
@@ -394,7 +412,7 @@ def final_tax_concept(h):
     данък 7%“ and „Окончателен данък 7%“ are one column under three names, and the
     substring pass finds „данък“ inside each of them before anything else can match.
 
-    NOT_A_TAX for its base and for a net after it. MAYBE_THE_TAX where the words fit the
+    NOT_A_TAX for its base, its rate and a net after it. MAYBE_THE_TAX where the words fit the
     tax and something beside it alike: no concept is claimed, and scripts/audit.py asks
     the row's own net which one it is.
     """
@@ -402,7 +420,7 @@ def final_tax_concept(h):
     if not re.search(r"ваучер|\bокончател(?:ен|ния|ният) (?:данък|ддфл)", h):
         return None
     taxed = re.search(r"\b(?:данък|ддфл)\b", h)
-    if taxed and _A_RATE.search(h):
+    if taxed and (_rate_alone(h) or _final_at_the_income_rate(h)):
         return NOT_A_TAX
     if re.search(r"основа|\bосн\b|\bбаза\b", h):
         if not (taxed or re.search(r"данъчн|данъка", h)):
@@ -411,7 +429,8 @@ def final_tax_concept(h):
         return "данъчна основа" if with_it else NOT_A_TAX
     if not taxed:
         return None
-    if re.search(r"\bнето\b|\bбруто\b", h):
+    if re.search(r"\bнето\b|\bбруто\b", h) or re.search(
+            r"\bза (?:получаване|изплащане)\b", h[:taxed.start()]):
         named = [c for c in ("нето", "нето преди удръжки")
                  if any(" " in s and h.startswith(s) for s in CONCEPTS[c][1])]
         return named[0] if named else NOT_A_TAX
@@ -425,8 +444,9 @@ def final_tax_concept(h):
         return NOT_A_TAX
     if _INCOME_TAX_WITH.search(h):
         return MAYBE_THE_TAX
-    # Ending in the tax tells it from its excess, and says nothing about who pays it.
-    if _MAYBE_THE_COMPANYS.search(h) or re.search(r"\bи ваучер", h) or (
+    # Ending in the tax tells it from its excess, and says nothing about who pays it. A rate in
+    # words, „ставка от 7%“, may be all that the column holds.
+    if _MAYBE_THE_COMPANYS.search(h) or re.search(r"\bи ваучер", h) or _A_RATE.search(h) or (
             _MAYBE_THE_EXCESS.search(h) and not _ENDS_IN_THE_TAX.search(h)):
         return MAYBE_THE_TAX
     return "данък ваучери"
@@ -442,7 +462,7 @@ _TAX_AND_RATE = re.compile(
 
 def _tax_rate_said(h):
     """(whether a normalised header is a bare tax, the rate it names or None)."""
-    h = re.sub(r"^\W+", "", h)
+    h = re.sub(r"^[^\w%]+", "", h)           # „% ДДФЛ“ is the rate and not the tax
     if not (_TAX_AND_RATE.fullmatch(h) and re.search(r"\b(?:данък|ддфл)\b", h)):
         return False, None
     said = {float(x.replace(",", ".")) for x in re.findall(r"(\d+(?:[.,]\d+)?) ?(?:%|на)", h)}
@@ -468,13 +488,20 @@ def may_be_income_tax(header):
     return bare and (rate is None or rate == _income_tax_rate())
 
 
+# What a header may say of a tax without holding one: its base, a relief, a code, a net.
+_BESIDE_A_TAX = re.compile(
+    r"основа|\bосн\b|\bбаза\b|облагаем|облекч|\bкод\b|^(?:доход|нето)\b")
+
+
 def names_another_tax(header):
-    """Whether an unrecognised header speaks of a tax that is not the vouchers' and not its
-    base: „ДДФЛ авансово“, „Начислен ДДФЛ“. No concept is claimed for it, and beside it no
-    other column is taken for the income tax by elimination."""
+    """Whether an unrecognised header speaks of a tax that is not the vouchers': „ДДФЛ
+    авансово“, „Начислен ДДФЛ“. No concept is claimed for it, and beside it no other column
+    is taken for the income tax by elimination. Its rate and its base are no tax."""
     h = norm(header)
-    return bool(re.search(r"\b(?:данък|ддфл)\b", h)) and final_tax_concept(h) is None and (
-        not _at_another_rate(h) and not re.search(r"основа|\bосн\b|\bбаза\b", h))
+    if not re.search(r"\b(?:данък|ддфл)\b", h) or _rate_alone(h) or _BESIDE_A_TAX.search(h):
+        return False
+    return _final_at_the_income_rate(h) or (
+        final_tax_concept(h) is None and not _at_another_rate(h))
 
 
 def may_be_voucher_tax(header):
@@ -488,7 +515,7 @@ def may_be_voucher_tax(header):
 # the header says the leave is left out, or merely counted in, is the column what the rest
 # of it says - and then it is read without the phrase.
 _NOT_PAID = r"\bнепл(?:ат(?:ен\w*)?)?\b"             # „неплатен“, „неплат.“, „непл.“
-_UNPAID = re.compile(rf"{_NOT_PAID}\.?(?: ?отпуск\w*)?")
+_UNPAID = re.compile(rf"{_NOT_PAID}\.?(?: ?отп(?:уск\w*|\b\.?))?")
 _UNPAID_ASIDE = re.compile(
     r"(?:\bбез\b|\bизвън\b|изключ|\bслед\b|\bминус\b|приспадн|намален[оаи]?\b|\bвкл|\+)"
     rf".*{_NOT_PAID}|{_NOT_PAID}.*(?:изключен|приспаднат|включен)"
@@ -515,17 +542,20 @@ def _counts_days(h):
 # nothing at all - makes the column one about the leave. So does another absence joined to it
 # by a bare „и“: „Лични вноски (болничен и неплатен отпуск)“. After „в т.ч.“ the rest of the
 # figure is there whatever word follows: „Осигурителен доход (в т.ч. при неплатен отпуск)“.
+# The same words count after the leave: „(неплатен отпуск не се брои)“.
 _UNPAID_AS_PART = re.compile(
-    r"(?:\bв\.? ?т\.? ?ч\b\.?|\bв това число\b)\W*(?:\w+ ){0,3}" + _NOT_PAID
-    + r"|(?:включ\w*|\bвкл\b\.?|\bсъс?\b|\bс\b|\bбез\b|\bизвън\b|\bизкл\w*\.?|\bслед\b"
-    r"|\bминус\b|\bплюс\b|\bот (?:които|тях)\b|приспад\w*|намал\w*|\bудържан\w*)"
-    r"\W*(?:(?!за\b|при\b)\w+ ){0,2}" + _NOT_PAID
-    + rf"|{_UNPAID.pattern}\W*(?:не )?(?:се |са |е )*(?:включ|изключ|приспад|отчет)")
+    r"(?:\b(?:в\.? ?)?т[.\- ]{0,2}ч\b\.?|\bв това число\b)\W*(?:\w+ ){0,3}" + _NOT_PAID
+    + r"|(?:включ\w*|\bвкл\b\.?|\bсъс?\b|\bс\b|\bбез\b|\bизвън\b|\bосвен\b|\bизкл\w*\.?"
+    r"|\bслед\b|\bминус\b|\bплюс\b|\b(?:от|в) (?:ко[ий]то|която|което|тях)\b|приспад\w*"
+    r"|намал\w*|\bудържан\w*)\W*(?:(?!за\b|при\b)\w+ ){0,2}" + _NOT_PAID
+    + rf"|(?<!\bза )(?<!\bпри ){_UNPAID.pattern}\W*(?:не )?(?:се |са |е )*"
+    r"(?:включ|вкл\b|изключ|изкл\b|приспад|отчет|удържан|участва|брои|броят|отделно)")
 _UNPAID_JOINED = re.compile(
     rf"^(?!.*(?:болнич|майчин)).*(?:\bи\b|[+/]) ?{_NOT_PAID}")
 _UNPAID_LEFT_OUT = re.compile(
-    r"(?:\bбез\b|\bизвън\b|\bизкл|\bслед\b|\bминус\b|приспад|намал|\bудържан).*"
-    rf"{_NOT_PAID}|{_NOT_PAID}.*(?:\bне (?:се |са |е )*(?:включ|отчет)|изключ|приспад)")
+    r"(?:\bбез\b|\bизвън\b|\bосвен\b|\bизкл|\bслед\b|\bминус\b|приспад|намал|\bудържан).*"
+    rf"{_NOT_PAID}|{_NOT_PAID}.*(?:\bне (?:се |са |е )*(?:включ|вкл\b|отчет|участва|бро[ия])"
+    r"|\bизкл|приспад|удържан|отделно)")
 
 
 def required_beside_unpaid_leave(header):

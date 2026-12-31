@@ -92,14 +92,18 @@ _DAY_OR_PERCENT_CONCEPTS = {"отработени дни", "дни отпуск"
 # K5), which is a share, not an hour. Same reasoning for "ставка" and "коеф": a rate or
 # a coefficient is not an accrual, however many decimals it legitimately carries, but a
 # substring match would also catch it inside real accrual names in passing.
+# „Процент“ is the unit of a column that begins or ends with it; „Премия (процент от
+# продажбите)“ is an amount.
 _NOT_MONEY = re.compile(
-    r"\bдни\b|%|\bчас(а|ове)?\b|\bставк[аи]\b|\bкоеф(\.|ициент(и|а)?)?\b", re.I)
+    r"\bдни\b|%|\bчас(а|ове)?\b|\bставк[аи]\b|\bст-ка\b|\bкоеф(\.|ициент(и|а)?)?\b"
+    r"|^\W*процент\b|\b(?:проц(?:ент)?|став)\b\W*$", re.I)
 
 
 def _is_money_like(header, concept):
     if concept:
         return concept not in _DAY_OR_PERCENT_CONCEPTS
-    # „Данък 7%“ is an amount and its rate; „Данък, %“, a rate alone, is none of the three.
+    # „Данък 7%“ is an amount and its rate; „Данък, %“ and „% ДДФЛ“, a rate alone, are none of
+    # the three.
     return (PF.may_be_voucher_tax(header) or PF.may_be_income_tax(header)
             or PF.names_both_taxes(header) or not _NOT_MONEY.search(header))
 
