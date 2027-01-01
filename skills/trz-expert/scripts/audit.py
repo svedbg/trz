@@ -270,9 +270,15 @@ QUESTION = ("осигурителният доход не е този по оп�
             "или отговорът е грешен, или редът — попитай дружеството")
 COUNTED_IN = (
     ". Декларираният е точен, ако доходът включва {}, а описът казва, че върху това не се дължат "
-    "вноски (`without_contributions`). Плащане е осигурено погрешно; придобивка, която "
-    "дружеството осигурява, се описва в `insured_whole` или `insured_over_threshold`")
-DEPENDS = (". Колко се дължи, зависи от отговор в описа, за който докладът пита: доходът е ")
+    "вноски (`without_contributions`). Ако е плащане, осигурено е погрешно. Ако е придобивка, "
+    "която дружеството осигурява, мястото ѝ е в `insured_whole`")
+COUNTED_BESIDE = ", а ако не се осигурява и стои извън БРУТО — в `ignore`"
+DEPENDS = (". Колко се дължи, зависи от отговор в описа, на който друг ред от файла противоречи: "
+           "доходът е ")
+AND_OTHERS = ", а има и други такива отговори"
+ONE_BY_ONE = " — всеки отговор сам по себе си"
+NOT_ALL_EARNED = (". Колоните и така дават БРУТО, затова е възможно само ако част от договорената "
+                  "заплата не е изработена — виж дните")
 # Where a benefit stands in the mapping, and what that says of it.
 NOT_INSURED = "ignore"
 PLACES = {PF.INSURED_WHOLE: "осигурена с цялата сума",
@@ -315,8 +321,12 @@ def _figure(v, unread=0):
 
 def _named(headers):
     """„A“, „B“ и „C“."""
+    return _listed_with("и", headers)
+
+
+def _listed_with(word, headers):
     *first, last = [f"„{h}“" for h in headers]
-    return f"{', '.join(first)} и {last}" if first else last
+    return f"{', '.join(first)} {word} {last}" if first else last
 
 
 def _answer(place):
@@ -711,9 +721,9 @@ class Sheet:
     """One payroll sheet as the checks read it: its columns, the thresholds of its period, the
     money of each row, and what has been found and looked at so far (`findings`, `cov`).
 
-    The steps of __init__ build on each other in this order, and so do those of run(). The first
-    pass, row by row, is what a row says by itself. The second, check_composition(), needs what
-    all the rows say of the file's practice.
+    The steps of __init__ build on each other in this order. first_pass(), row by row, is what a
+    row says by itself. judge() needs what all the rows say of the file's practice, and what those
+    of every sheet say of the answers in the mapping: judge_together() runs the steps.
     """
 
     def __init__(self, ws, s, last, mapping, flat, tzpb):
@@ -733,7 +743,7 @@ class Sheet:
                         stale_cap_check=None, stale_cap_unsettled=[],
                         stale_cap_unread={}, stale_cap_fits=[], stale_cap_either={},
                         base_salary=mapping.base_salary, from_gross=[], by_hand={}, by_mapping={},
-                        by_open_answer=[],
+                        by_open_answer={},
                         payments=PF.listed_payments(s),
                         payments_would_help=False, left_out=[], voucher_tax_unwithheld=[],
                         voucher_tax_read=None, voucher_tax_open=[],
@@ -741,7 +751,9 @@ class Sheet:
         self.stale_rows = {}    # row -> (the income of its B4, what the text says of it)
         self.at_least = set()   # those of them whose income is only a floor
         self.contradicted = {}  # row -> answers_for() it, where it is not right by the mapping
-        self.open_answers = []  # all of those, each once
+        self.open_answers = []  # all of those, each once, and those of the other sheets
+        self.composition = None     # composed() of the rows, where the whole sheet can be read
+        self.practice = None        # practice_of() them
         self.at_cap_b4 = {}     # row -> index in `findings` of its B4 over this period's cap,
         self.other_cap = set()  # or, for these rows, exactly at another period's
 
@@ -759,7 +771,7 @@ class Sheet:
             [self.own[r].closes for r in self.rows if self.own[r].source and self.away_in(r)
              and self.basic_in(r) > TOL]) is False
 
-    def run(self):
+    def first_pass(self):
         for r in self.rows:
             self.check_days(r)
             self.check_net(r)
@@ -768,8 +780,7 @@ class Sheet:
             self.check_cap(r)
             self.check_tzpb(r)
         self.check_people()
-        self.check_composition()
-        return [f for f in self.findings if f], self.cov
+        self.read_composition()
 
     def add(self, check_id, r, **said):
         self.findings.append(FN.make_finding(check_id, sheet=self.name, row=r, **said))
@@ -1106,11 +1117,15 @@ class Sheet:
                 for n in (1, 2) for way in combinations([x for x in held if x[1]], n)]
 
     # ------------------------------------------------------ what else the mapping might say
-    def other_answers(self, ignored):
-        """[(columns, their place)]: what the mapping could say of its benefits and does not, for
-        one of them or for all, and of one or two of the columns in `ignored`. The place of a
-        benefit is the list that says how it is insured, where it stands, or both."""
-        listed = self.whole + self.over
+    def other_answers(self, r, ignored):
+        """[(columns, their place)]: what the mapping could say of the benefits that the row has
+        and does not, for one of them or for all, and of one or two of the columns in `ignored`.
+        The place of a benefit is the list that says how it is insured, where it stands, or both.
+
+        One in `without_contributions` may be a payment, and nobody insures a payment over the
+        threshold, or in БРУТО and once more beside it: these answers are about a benefit. That
+        it is insured whole is the mistake made with payments, and fits_if() speaks of it."""
+        listed = [m for m in self.whole + self.over if self.figure(m["col"], r)]
         insured = PF.INSURED_LISTS if self.tax_free is not None else (PF.INSURED_WHOLE,)
         for group in [[m] for m in listed] + ([listed] if len(listed) > 1 else []):
             for place in (*insured, NOT_INSURED):
@@ -1127,11 +1142,18 @@ class Sheet:
             for way in combinations(ignored, n):
                 for place in insured:
                     yield list(way), place
+        free = [m for m in self.s["payments"][PF.WITHOUT] if self.figure(m["col"], r) > 0]
+        places = [OVER_IN_GROSS] * (PF.INSURED_OVER in insured) + [
+            (kind, PF.BESIDE_GROSS) for kind in insured] * (self.own[r].source == "gross")
+        for n in (1, 2):
+            for way in combinations(free, n):
+                for place in places:
+                    yield list(way), place
 
     def split_income(self, r, answers):
         """(what the row earned, its benefits that are insured whole, those over the threshold)
         by the mapping, or if it gave these `answers`, [(columns, place)]."""
-        start, at = self.own[r].amount, {}
+        start, at, inside = self.own[r].amount, {}, {m["col"] for m in self.free}
         for place, columns in ((PF.INSURED_WHOLE, self.whole), (PF.INSURED_OVER, self.over)):
             at.update((m["col"], (place, self.figure(m["col"], r))) for m in columns)
         for columns, place in answers:
@@ -1141,7 +1163,7 @@ class Sheet:
                 for k in _parts(place):
                     if k not in (PF.IN_GROSS, PF.BESIDE_GROSS):
                         at[c] = k, v
-                    elif self.own[r].source == "gross":
+                    elif self.own[r].source == "gross" and (k == PF.IN_GROSS) != (c in inside):
                         start += -v if k == PF.IN_GROSS else v
         return (start, *([v for place, v in at.values() if place == k] for k in PF.INSURED_LISTS))
 
@@ -1224,7 +1246,7 @@ class Sheet:
         held = [dict(col=c, header=h) for c, h in self.ignored if self.figure(c, r) > 0]
         fit = {(tuple(m["col"] for m in columns), place): columns for columns, place in
                self.fitting(r, practice, self.other_answers(
-                   [] if self.is_all_columns(r) else held))}
+                   r, [] if self.is_all_columns(r) else held))}
         # Of both the list and where it stands, when neither of the two is enough by itself.
         answers = [(columns, place) for (cols, place), columns in fit.items()
                    if place in PLACES or not any((cols, k) in fit for k in place)]
@@ -1249,28 +1271,46 @@ class Sheet:
             else:
                 shown.setdefault(names, []).append(_answer(place))
         texts = [f"{names} в {' или в '.join(dict.fromkeys(places))}"
-                 for names, places in shown.items()][:3]
+                 for names, places in shown.items()]
         less = "" if not without else (
             f". Декларираният е точно без {' или без '.join(dict.fromkeys(without))}")
         if without_only:
             return less
         return less + (f". {'Таванът' if at_cap else 'Декларираният'} е точен при друг отговор в "
-                       f"описа: {' или '.join(texts)}" if texts else "") + (
+                       f"описа: {' или '.join(texts[:3])}{AND_OTHERS * (len(texts) > 3)}"
+                       if texts else "") + (
             f". Разликата е остатъкът{self.threshold_left()}" if threshold else "")
 
-    def find_contradictions(self, rows, practice=None):
-        """Which answers about a benefit the `rows` contradict: for question() and depends().
+    def find_contradictions(self):
+        """Which answers about a benefit the rows contradict: for question() and depends().
 
         A figure at a cap contradicts none, as any amount that is large enough ends there; nor
-        does one over it, which is wrong by every answer."""
-        for r in rows:
-            if self.may_be_asked(r) and r not in self.other_cap \
+        does one over it, which is wrong by every answer. The second time, when the practice is
+        known, only a row with a card or a premium can say anything else than the first."""
+        before, self.contradicted, self.open_answers = self.contradicted, {}, []
+        for r in self.stale_rows if self.composition is None else [
+                x["row"] for x in self.composition]:
+            if self.practice and not any(
+                    self.money(c, r) for c in ("карта работодател", PREMIUM)):
+                if r in before:
+                    self.contradicted[r] = before[r]
+            elif self.may_be_asked(r) and r not in self.other_cap \
                     and self.cell("осиг. доход", r) < self.max_insurable - TOL \
-                    and not self.fits(r, (), practice):
-                self.contradicted[r] = self.answers_for(r, practice)
-        for answer in (a for answers, _ in self.contradicted.values() for a in answers):
+                    and not self.fits(r, (), self.practice):
+                self.contradicted[r] = self.answers_for(r, self.practice)
+        self.open_to_all([a for answers, _ in self.contradicted.values() for a in answers])
+
+    def open_to_all(self, answers):
+        """Takes `answers` among those in question on this sheet, each once."""
+        for answer in answers:
             if answer not in self.open_answers:
                 self.open_answers.append(answer)
+
+    def same_columns(self, columns):
+        """The columns of this sheet with the headers of these, which are of another one."""
+        wanted = {PF.norm(m["header"]) for m in columns}
+        return [m for m in self.whole + self.over + self.s["payments"][PF.WITHOUT] + [
+            dict(col=c, header=h) for c, h in self.ignored] if PF.norm(m["header"]) in wanted]
 
     def question(self, r, practice=None):
         """Why a person has to look at a row that is not right by the mapping, and is to the cent
@@ -1279,40 +1319,56 @@ class Sheet:
         count the rows for it and against it was tried, and three reviews found correct rows
         accused or wrong ones excused by the count.
 
-        At the cap it has to be an answer that another row contradicts."""
+        At the cap it has to be an answer that another row contradicts, and so where a contract
+        salary is insured as it stands: an amount that is large enough makes the one right, and
+        an amount for the days off the other."""
         answers, threshold = self.contradicted.get(r, ((), False))
-        if self.may_be_asked(r) and abs(
-                self.cell("осиг. доход", r) - self.max_insurable) <= TOL:
+        if self.may_be_asked(r) and (
+                abs(self.cell("осиг. доход", r) - self.max_insurable) <= TOL
+                or r in self.contradicted and self.is_all_columns(r)):
             answers = self.fitting(r, practice, self.open_answers)
         said = self.say_answers(r, answers, threshold)
         if said:
             self.from_gross(r)
-            self.cov["by_mapping"][r] = self.incomes(r, (), practice)
+            self.cov["by_mapping"][r] = self.capped(r, (), practice)
         return said and QUESTION + said
+
+    def capped(self, r, answers, practice):
+        """incomes(), none of them over the cap: what the row has to declare."""
+        return sorted({min(v, self.max_insurable) for v in self.incomes(r, answers, practice)})
 
     def open_to(self, r):
         """The answers that another row contradicts, and that say anything of this one."""
         return [(columns, place) for columns, place in self.open_answers
                 if self.may_be_asked(r) and self.paid(columns, r)]
 
+    def turns_on(self, r, practice=None):
+        """{one of those answers in words: what the row has to declare by it}, where that is not
+        what it has to by the mapping."""
+        known = self.open_to(r) and self.capped(r, (), practice)
+        by = {}
+        for columns, place in self.open_to(r):
+            names = [m["header"] for m in columns if self.figure(m["col"], r)]
+            by[f"{_named(names)} {'са' if len(names) > 1 else 'е'} в {_answer(place)}"] = \
+                self.capped(r, [(columns, place)], practice)
+        return {answer: due for answer, due in by.items() if due != known}
+
     def depends(self, r, practice=None):
         """What a finding says, and gives no due figure for, where that depends on an answer
         which another row contradicts; else ""."""
-        def due(*answers):
-            return sorted({min(v, self.max_insurable) for v in self.incomes(r, answers, practice)})
-        said = [f"{' или '.join(f'{v:.2f}' for v in due((columns, place)))}, ако "
-                f"{_named(m['header'] for m in columns)} е в {_answer(place)}"
-                for columns, place in self.open_to(r) if due((columns, place)) != due()]
-        return DEPENDS + "; ".join(said) if said else ""
+        said = [f"{' или '.join(f'{v:.2f}' for v in due)}, ако {answer}"
+                for answer, due in self.turns_on(r, practice).items()]
+        return DEPENDS + "; ".join(said) + ONE_BY_ONE * (len(said) > 1) if said else ""
 
     def fits_if(self, r, practice):
         """What a finding says next to a declared income that is not the row's: the other answer
         that it fits, and the payment without contributions that it holds."""
         said = self.say_answers(r, *self.answers_for(r, practice))
         said += " — попитай дружеството, преди да го повториш" if said else ""
-        counted = [m for m in self.s["payments"][PF.WITHOUT] if self.may_be_asked(r)
+        counted = [m["header"] for m in self.s["payments"][PF.WITHOUT] if self.may_be_asked(r)
                    and self.fitting(r, practice, [([m], PF.INSURED_WHOLE)])]
-        return said + (COUNTED_IN.format(_named(m["header"] for m in counted)) if counted else "")
+        return said + (COUNTED_IN.format(_listed_with("или", counted)) + COUNTED_BESIDE * (
+            self.own[r].source == "gross") if counted else "")
 
     def missed_payment(self, r, incomes, stated):
         """Why a person has to look, where such amounts are all that one of `incomes` is
@@ -1597,14 +1653,8 @@ class Sheet:
             others.append((r, fig))
 
     # ------------------------------------------------------------ second pass: the composition
-    def check_composition(self):
-        """F1/F10/F9(insurable)/F1(compensation): what the insurable income is made of.
-
-        A second pass, over every row again: the file's practice for the contested
-        elements can only be inferred after every row's own composition is solved
-        once. See the module docstring for the method and its two hard limits: without
-        `payments` nothing is decided at the cap, nor without accruals for work.
-        """
+    def read_composition(self):
+        """Every row as the composition reads it, or why the sheet cannot be read so."""
         # The first gate is the cap itself: with no maximum insurable income for the
         # period, „capped“ and „declared too low“ are the same figure.
         # A column that may hold no money is a gate too, see `left_out`.
@@ -1618,26 +1668,33 @@ class Sheet:
                    and c not in {m["concept"] for m in self.doubtful}
                    and not (self.mapping.places_answered() and c not in ALWAYS_NEEDED)]
         if missing or unknown or self.max_insurable is None or self.left_out:
-            self._composition_not_run(missing, unknown)
+            self.cov["composition_gate_reason"] = self._why_not_read(missing, unknown)
             return
         self.cov["composition_ran"] = True
         if self.cov["stale_cap_check"]:
             self.cov["stale_cap_check"] = "full"
-        rows = [x for x in map(self.composed, self.rows) if x]
-        practice = self.practice_of(rows)
-        self.find_contradictions([x["row"] for x in rows], practice)
-        for x in rows:
-            self.check_income(x, practice)
+        self.composition = [x for x in map(self.composed, self.rows) if x]
 
-    def _composition_not_run(self, missing, unknown):
-        """The rows at an old cap that the first pass has settled, and why there is no more."""
-        self.find_contradictions(self.stale_rows)
-        for r, (income, note) in self.stale_rows.items():
+    def judge(self):
+        """F1/F10/F9(insurable)/F1(compensation): what the insurable income is made of.
+
+        A second pass, over every row again: the file's practice for the contested
+        elements can only be inferred after every row's own composition is solved
+        once. See the module docstring for the method and its two hard limits: without
+        `payments` nothing is decided at the cap, nor without accruals for work. Where the
+        composition is not read, only the rows at an old cap that the first pass has settled.
+        """
+        for x in self.composition or ():
+            self.check_income(x, self.practice)
+        for r, (income, note) in self.stale_rows.items() if self.composition is None else ():
             why = self.question(r)
             if why:
                 self.by_hand(why, r)
             else:
                 self.add_stale_cap(r, income, False, note)
+        return [f for f in self.findings if f]
+
+    def _why_not_read(self, missing, unknown):
         reasons = []
         if self.max_insurable is None:
             reasons.append("няма максимален осигурителен доход за периода в "
@@ -1653,7 +1710,7 @@ class Sheet:
         reasons += [f"„{h}“ не е сума — БРУТО се затваря без нея" if said is False else
                     f"не се вижда дали „{h}“ е сума — обяви колоната в mapping.yaml"
                     for h, said in self.cov["left_out"]]
-        self.cov["composition_gate_reason"] = "; ".join(reasons)
+        return "; ".join(reasons)
 
     def add_stale_cap(self, r, income, exact, note, practice=None):
         depends = self.depends(r, practice)
@@ -1695,14 +1752,39 @@ class Sheet:
         columns = round(columns + self.benefit[r], 2)
         inside = {}
         if not at_cap and not no_work and not (own and own.source is None):
-            ways = {(card, premium) for card in {False, bool(el["in_kind"])}
-                    for premium, part in ((False, 0.0), (False, used), (True, el["excess"]))
-                    if abs(round(base + el["sick_pay"] + card * el["in_kind"] + part, 2)
-                           - stated) <= TOL}
-            inside = {k: said.pop() for k, said in zip(CONTESTED, map(set, zip(*ways)))
-                      if len(said) == 1}
+            inside = self.held(base + el["sick_pay"], stated, el["in_kind"], el["excess"], used)
         return dict(row=r, base=base, el=el, columns=columns, stated=stated, at_cap=at_cap,
                     no_work=no_work, inside=inside, used=used, tells=el["excess"] - used > TOL)
+
+    def learn_practice(self):
+        """What the file does with its cards and premiums, from the rows that show it. One that
+        shows the opposite by an answer in question shows nothing: in a file that does not insure
+        what the mapping says it does, an insured card of the same size looks left out."""
+        if self.composition is None:
+            return
+        says = [(x, [self.shown(x["row"], [answer]) for answer in self.open_to(x["row"])])
+                for x in self.composition]
+        self.practice = self.practice_of([dict(x, inside={
+            k: v for k, v in x["inside"].items() if all(way.get(k, v) == v for way in ways)})
+            for x, ways in says])
+
+    def shown(self, r, answers):
+        """{contested element: whether the declared income holds it} by these answers, as far as
+        it shows: inside of composed() for an answer that is not the mapping's."""
+        start, whole, over = self.split_income(r, answers)
+        start += sum(whole) + max(0, sum(over) - (self.tax_free or 0))
+        return self.held(start, self.cell("осиг. доход", r), self.money("карта работодател", r),
+                         *self.premium_parts(r, sum(over)))
+
+    @staticmethod
+    def held(start, stated, card, excess, used):
+        """{contested element: whether it is in `stated`}, where every way from `start` to it
+        agrees."""
+        ways = {(with_card, premium) for with_card in {False, bool(card)}
+                for premium, part in ((False, 0.0), (False, used), (True, excess))
+                if abs(round(start + with_card * card + part, 2) - stated) <= TOL}
+        return {k: said.pop() for k, said in zip(CONTESTED, map(set, zip(*ways)))
+                if len(said) == 1}
 
     def practice_of(self, rows):
         """{contested element: whether the file insures it, None where that is not known}."""
@@ -1783,8 +1865,9 @@ class Sheet:
 
     def right_by_answer(self, r, practice):
         """A row with nothing to say of, where that rests on an answer another row contradicts."""
-        if r not in self.at_cap_b4 and self.depends(r, practice):
-            self.cov["by_open_answer"].append(r)
+        answers = [] if r in self.at_cap_b4 else list(self.turns_on(r, practice))
+        if answers:
+            self.cov["by_open_answer"].setdefault("; или ако ".join(answers), []).append(r)
 
     def check_statutory(self, x, practice):
         """F9 and F1 of what the law has settled: whether the row has one of the two."""
@@ -1858,12 +1941,16 @@ class Sheet:
         # Before a row whose columns are not its БРУТО is accused, or one that a contract
         # salary closes only because such an amount is as large as what was not earned:
         # what the mapping has left aside may be all that is wrong, and it is the mapping.
-        # Where all of it was earned, a БРУТО that is the columns holds nothing else.
+        # No sheet shows that all of a salary was earned: the row with the most days on it may be
+        # of somebody who left with all the others.
         possible = possible + others
-        beside = not by_columns or (
-            self.mapping.base_salary == PF.CONTRACT and not self.whole_month(r))
+        beside = not by_columns or self.mapping.base_salary == PF.CONTRACT
         why = beside and self.missed_payment(r, possible, stated)
-        why = why and why + self.say_answers(r, *self.answers_for(r, practice), without_only=True)
+        if why and by_columns:
+            asked = self.question(r, practice)
+            why = (f"{asked}. Друга възможност: " if asked else "") + why + NOT_ALL_EARNED
+        elif why:
+            why += self.say_answers(r, *self.answers_for(r, practice), without_only=True)
         why = why or self.question(r, practice)
         if not by_columns:
             why = why or (NOT_CLOSED_ANYWHERE if self.denied else
@@ -1873,7 +1960,8 @@ class Sheet:
         # The same by an answer that another row contradicts: it may be the right one, and then
         # the row would be a person's.
         possible = [v for answer in self.open_to(r) for v in self.incomes(r, [answer], practice)]
-        why = beside and self.missed_payment(r, possible, stated) or (
+        why = beside and self.missed_payment(r, possible, stated)
+        why = why + NOT_ALL_EARNED * by_columns if why else (
             not by_columns and self.wrong_gross(x, possible))
         if why:
             return why + self.depends(r, practice)
@@ -1948,11 +2036,12 @@ class Sheet:
             self.findings[at]["due"] = None
         if clear and due < cap - TOL:
             by = "съставките на реда" if by_columns or own.source == "columns" else "БРУТО"
-            # By another answer the income is what the row declares, and the cap is due.
-            other = self.fits_if(r, practice)
+            # By another answer the income is what the row declares, and the cap is due. A payment
+            # that is wrongly insured is no such answer, and the text says so of it.
+            other, asked = self.fits_if(r, practice), any(self.answers_for(r, practice))
             self.findings[at] = FN.make_finding(
                 B4_ABOVE_MAX_INSURABLE, sheet=self.name, row=r, stated=x["stated"],
-                due=due if by_columns and not other else None, basis=FN.cap_basis(self.year),
+                due=due if by_columns and not asked else None, basis=FN.cap_basis(self.year),
                 text=self.findings[at]["text"] + f", а по {by} е {due:.2f}" + (
                     self.with_benefits(r) + other))
 
@@ -2023,7 +2112,7 @@ def check(path, mapping=None, kid=None, group=None, tzpb=None):
         raise PF.MappingError("; ".join(problems))
     wb = openpyxl.load_workbook(path, data_only=True)
     flat = R.load_flat(SKILL_DIR)
-    findings, coverage = [], []
+    findings, coverage, sheets = [], [], []
     for s in data["sheets"]:
         ws = wb[s["name"]]
         last = (s["totals_row"] - 1) if s["totals_row"] else ws.max_row
@@ -2032,10 +2121,31 @@ def check(path, mapping=None, kid=None, group=None, tzpb=None):
         if reason:
             coverage.append(dict(sheet=s["name"], rows_total=0, skip_reason=reason))
             continue
-        found, looked_at = Sheet(ws, s, last, mapping, flat, tzpb).run()
+        sheets.append(Sheet(ws, s, last, mapping, flat, tzpb))
+        coverage.append(sheets[-1].cov)
+    for found in judge_together(sheets):
         findings += found
-        coverage.append(looked_at)
     return findings, coverage
+
+
+def judge_together(sheets):
+    """The findings of each of these sheets of one file. The mapping is one for all of them, so an
+    answer that a row of one sheet contradicts is in question on the others as well.
+
+    What the file does with a card is learned from the rows that no such answer touches, and which
+    answers a row contradicts depends on what the file does: so they are looked for twice."""
+    for sheet in sheets:
+        sheet.first_pass()
+    for learned in (False, True):
+        for sheet in sheets:
+            if learned:
+                sheet.learn_practice()
+            sheet.find_contradictions()
+        answers = [(sheet, answer) for sheet in sheets for answer in sheet.open_answers]
+        for sheet in sheets:
+            sheet.open_to_all([(there, place) for other, (columns, place) in answers
+                               if other is not sheet and (there := sheet.same_columns(columns))])
+    return [sheet.judge() for sheet in sheets]
 
 
 def left_to_a_person(coverage):
@@ -2151,10 +2261,10 @@ def coverage_report(coverage):
                 "" if not why.startswith(QUESTION) else ". По описа доходът е " + _listed([
                     f"{' или '.join(f'{v:.2f}' for v in c['by_mapping'][r])} на ред {r}"
                     for r in sorted(held)])))
-        if c["by_open_answer"]:
-            L.append(f"- редове {_listed(c['by_open_answer'])} излизат верни по отговор в описа, "
-                     f"за който докладът пита. Промени ли се отговорът, доходът им е друг: пусни "
-                     f"проверката отново")
+        for answers, held in c["by_open_answer"].items():
+            L.append(f"- редове {_listed(held)} са верни по описа, а друг ред от файла му "
+                     f"противоречи: точен е, ако {answers}. Поправи ли се отговорът, доходът им е "
+                     f"друг: пусни проверката отново")
         if c["payments_would_help"]:
             L.append("- има находка по F1 на ред, чиито колони не дават БРУТО. „Основна“ може да "
                      "е договорената заплата, а не начислената, и тогава редът може да е верен")
