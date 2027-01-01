@@ -172,6 +172,10 @@ A false positive fails exactly like a miss.
   `preflight.py`'s own `SKILL_DIR`-relative path to `stavki.md`, and the pre-commit
   hook's trigger regex - a change under `scripts/` that stops matching that regex would
   go untested locally again, the exact failure mode the move was meant to close.
+- **`audit.py`'s per-sheet work is the class `Sheet`**: `run()` calls the first pass (one row by
+  itself) and then the composition, and what both need is read once in `__init__`. Findings that
+  the second pass corrects are kept by index (`at_cap_b4`) and withdrawn by `None`, never deleted:
+  a deletion would move the indexes of the others.
 - **`scripts/audit.py` (2.18.0, extended 2.19.0 and 2.19.5) covers I1, I5 (narrow),
   I8, K2, B1, B4, B5, F5, and F1/F9/F10's insurable-income-side composition - not the
   rest of B/F/I/K.**
@@ -278,7 +282,8 @@ A false positive fails exactly like a miss.
   Where two readings disagree on a figure, say the least of them and never pick. Every other row
   at the old cap goes to `stale_cap_unsettled` - or to `stale_cap_unread`, with the columns that
   decide it - and a person works it out. **Do not add a rule that infers the income of a row
-  that does not close**, however sure it looks. „Основна“ is the contract salary in some
+  that does not close**, however sure it looks; what settles one is `payments` in the mapping
+  (below), which is a statement and no inference, and a row it covers goes by that. „Основна“ is the contract salary in some
   files; a deduction, a missing accrual and a payment in no column all move БРУТО the same
   way. Four rounds of review added such rules - from the days worked, from the tax and the
   net, from the other rows, from ignored columns - and each next round found correct rows
@@ -406,6 +411,120 @@ A false positive fails exactly like a miss.
   blocks rather than doing nothing quietly, and a mapping pointing at a column that is
   no longer there is reported as stale. The file holds headers and КИД only — no
   personal data — so it belongs in version control.
+- **`payments` in the mapping is the company's word, and with it a row has one income or none.**
+  `settled_income()` is the one place that decides: the columns where „Основна“ is what was
+  earned, БРУТО less what owes nothing where it is the contract salary, else a person, with the
+  reason in `by_hand`. **Never let the declared figure choose between two readings.** The first
+  version called a row right when any reading of БРУТО matched it, and the review found 45 of 118
+  wrong rows called right and correct rows with an insured card accused. So the section is
+  read whole or not at all: without `base_salary`, `without_contributions`, `insured_whole` or
+  `insured_over_threshold` it stops the file (`PF.payment_problems()`, which `audit.py` asks
+  too), and the template ships with every key empty. An empty key is no answer; `[]` says „none“.
+  What the mapping leaves open goes to a person: чл. 224 pay or a benefit placed neither in
+  `in_gross` nor in `beside_gross`, a cell that is no number, a net that does not follow from
+  БРУТО, an income that is exact without an amount in `ignore` (`missed_payment()`: it may be a
+  payment in БРУТО), a listed column whose name says otherwise (`_doubt()`). A person's row is
+  not „проверен“, and the report opens with it.
+  An income taken from БРУТО carries no due figure, but for the cap where the declared income is
+  over it: a missing accrual makes it too small and money in no column too large, and neither
+  shows. A payment under `with_contributions` that alone takes a row over the old cap gets the
+  same caution as a bonus (`late_in()`).
+  With `payments` a row declared at the cap and a row of somebody who did not work a day are asked
+  about like any other. Without it both are passed over, and the findings of a file without it
+  must stay what they were before the section existed. A row at the cap is judged only if it stays
+  under with every benefit that the file is not known to leave out (`reaches_cap()`). **One whose
+  income is open is always a person's.** For one version it was passed over where „the least it
+  may have earned“ got to the cap, and no such least exists: БРУТО may hold the leave twice, a
+  payment left in `ignore` or money in no column, and 1,059 of 2,285 such rows were silent. The rule
+  costs a few correct rows more, measured at 4 and 22 of about 7,950. A declared cap says „at
+  least“: whatever is compared with it is compared as `>=`, never as the sum that equals it.
+  чл. 222, ал. 1 КТ has a list of its own (`pension_only`) and its rows are a person's: some
+  contributions are due on one income there and the rest on another.
+  Pay and benefits written as text are read. БРУТО, the net and what is between them are not, and
+  such a row is a person's (`not_a_number()`), because `net_confirms()` works on numbers.
+  **The other benefits that are insured are the company's word too** (`insured_whole`,
+  `insured_over_threshold`), and `insured_benefits()` puts them in every income and every due
+  figure. What is in `ignore` excuses nobody as a benefit. One version worked it out from the
+  name, the amount and the other rows, and the next review found four holes in it: „Допълнително
+  здравно осигуряване“ was no benefit and „МОД“ was one, three benefits were one too many, and
+  three wrong rows proved that a file insures none. **Do not bring the guess back.** What a
+  finding does say is which other answer the declared figure fits (`fits_if()`), over the
+  threshold, at the cap and beside a card too.
+  A wrong answer is as likely as a wrong row, and `question()` is the one place for it: a row
+  under the cap that is not right by the mapping, and is exact to the cent by ONE other answer
+  about a benefit (its list, where it stands, or both), is a person's, with its income by the
+  mapping in the coverage. It never makes a row right, and it must not: that would be the guess
+  again. **Do not count the rows for an answer and against it.** Two rounds did ("three rows, and
+  at most half as many against"), with limits on who votes, and each next review found correct
+  rows accused or a wrong one excused by the count: rows over the cap outvoted the others, and two
+  amounts of one size kept each other from being asked about. The price is measured: of the wrong
+  rows that were findings under a right mapping about one in ten is a question now.
+  One answer stays a finding, by decision: an amount in `without_contributions` that is insured
+  whole is what wrongly insured notice pay looks like, so the row keeps its due figure and the
+  text says that it may be a benefit (`COUNTED_IN`). Insured over the threshold, or beside БРУТО,
+  it is no payment, and is asked about like the rest.
+  What the other answers do to the rest of the file is `open_answers`, those that some row
+  contradicts, on any sheet of the workbook: the mapping is one (`judge_together()`). **A finding
+  whose due figure depends on one has none** (`depends()`), and says the income by the other. An
+  answer about two benefits is one for a row that has both; of a row with one of them it says what
+  that one is. What the file does with its cards is learned before anything is judged, and a row
+  that shows the opposite by an answer in question teaches nothing (`learn_practice()`). A row
+  that would be a person's by one of them is a person's (the second half of `doubt()`), and a row
+  that is right by the mapping while the income depends on one is listed in the coverage
+  (`by_open_answer`): changed the mapping, it may be wrong.
+  At the cap any amount that is large enough fits, „МОД“ in `ignore` too, so there a row is asked
+  about only by an answer that another row contradicts; alone it is a finding with a hint
+  (`fits_if()`). So is a contract salary declared as it stands, which any amount as large as the
+  pay for the days off would explain. Nor does a figure at or over a cap contradict anything. No
+  column is named where the declared income is less by what is left of the threshold
+  (`by_threshold()`), unless one alone does it: any amount over the threshold fits, so the question
+  is about БРУТО.
+  **Nothing on a sheet says that a contract salary was all earned.** Nobody having more days says
+  it only where somebody worked the whole month, and one version accused everybody who had left on
+  the same day, each with twice the income as due. So an amount in `ignore` that explains such a
+  row sends it to a person, and the reason says what has to be true of the days.
+  Known, and left: two wrong answers for one row accuse it, and so do a wrong answer and a payment
+  left in `ignore` where no other row shows the answer. Each more thing that may be wrong at
+  once excuses more rows that are, so neither was added.
+  The threshold is one for the person (`stavki/socialni-razhodi.md`), the health premium included.
+  A row that is right only with a threshold for each benefit is a person's (`OWN_THRESHOLD`), and
+  so is one insured on a benefit without a day worked (`BENEFIT_ALONE`).
+  `premium_parts()` has the arithmetic of a premium beside such benefits. Left out by the file, it
+  may have used the threshold up before them or not, and both incomes are right. Where it is all
+  under the threshold, that and an insured premium are one amount, so the row shows nothing of what
+  the file does (`tells`); any other row with both votes and is judged. One version let no such row
+  do either, and every wrong one passed. The card and the premium themselves stay out of the two
+  lists: rows show what the file does with them, and F10 is about the rows that differ.
+  Known and left as they are, by decision (review round 3): with a column nobody has named, B4 at
+  another cap of the year keeps the cap as due though the income is known; a blank or text
+  „Осигурителен доход“ is only counted. `proverki/b.md` and `f.md` tell the reader. A row at the
+  cap of a contract salary with days off takes its income from БРУТО, and a БРУТО that is too
+  large (the leave twice, money in no column) reaches the cap with it: about half of such rows pass.
+  The coverage lists every row at the cap that was read this way. And two mistakes in one row can
+  hide each other: the leave twice in БРУТО, and a deduction for absence as large that is in
+  `ignore`, close to the cent.
+  `accrued` is not trusted blindly: where most rows with leave do not close, nobody is accused on
+  the strength of it (`denied`). Files that show a deduction for absence in a column of its own
+  are neither of the two, and their rows stay with a person.
+  Never fill the lists from the headers: чл. 222, ал. 1 and ал. 3 КТ have one name in most files
+  and owe different contributions. `run_known_income()` writes every sheet a second time for a
+  company that answers, with the card in БРУТО or beside it, insured or not, and one more row
+  declared wrong in one of the ways of `MISTAKES`; add a new way there before anything else.
+  `run_payments_known()` draws what that one does not: both years, one answer about a benefit that
+  is wrong, a premium that one row treats against the others, a month without a day worked,
+  figures declared at a cap and just under it, text and blank cells, an empty subtotal, up to
+  three benefits under several names and in several places beside a health premium, columns in
+  `ignore` that are no benefit, чл. 222, ал. 1 pay, чл. 224 pay that nobody has placed, a wrong
+  БРУТО at the cap, columns that the file does not have, one mistake made with several people,
+  software that applies no cap, benefits of one amount, and the people of one file on two sheets.
+  Each review so far found its holes in what this did not draw: one benefit, of 60.00, under one
+  name; one wrong row per file; one sheet. A card or a premium treated in one way on three rows is
+  what the file does, so such a mistake is never repeated in it. Of a wrong answer it lets no row
+  that is right be accused, but for one that the right mapping leaves to a person too, without a
+  due figure, one at the cap, with the answer in the finding, and a benefit said to owe nothing
+  that is insured whole, as above; and each other row that shows the answer has to be asked about.
+  `run_answers_in_question()` has the smallest file for each of these rules. Run the random one
+  with 3000 `cases` after a change.
 - **Hooks are opt-in:** `git config core.hooksPath .githooks` once.
 - **A fourth channel with no manifest.** `.agents/skills/trz-expert/SKILL.md` is what
   Codex CLI's repository-skill discovery finds — no plugin, no marketplace, just that

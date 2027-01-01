@@ -27,7 +27,8 @@ worse than an unauditable payroll is a tidied one. Merged cells are reported wit
 The mapping describes columns, and only columns. Internal wage rules, a КТД or the
 contracts are documents the audit reads as documents (C6); they are not layout, and
 folding them into mapping.yaml would turn a description of a spreadsheet into a second,
-unversioned copy of company policy.
+unversioned copy of company policy. `payments` is still about columns: what „Основна“
+shows and which of those in БРУТО owe no contributions are facts no header states.
 
 The checks emit **signals** - machine-readable ids - and the Bulgarian report is
 rendered from them. That split is what lets the shape suite assert a planted defect is
@@ -55,7 +56,7 @@ import sys
 
 try:
     import openpyxl
-    from openpyxl.utils import get_column_letter, column_index_from_string
+    from openpyxl.utils import get_column_letter
 except ImportError:                                          # pragma: no cover
     sys.exit("openpyxl is required: pip install -r test/requirements.txt")
 
@@ -81,6 +82,10 @@ MID_YEAR_BOUNDARY = "MID_YEAR_BOUNDARY"
 YEAR_BOUNDARY = "YEAR_BOUNDARY"
 MAPPING_UNKNOWN_CONCEPT = "MAPPING_UNKNOWN_CONCEPT"
 MAPPING_COLUMN_ABSENT = "MAPPING_COLUMN_ABSENT"
+MAPPING_PAYMENTS_UNREADABLE = "MAPPING_PAYMENTS_UNREADABLE"
+MAPPING_PAYMENT_CONFLICT = "MAPPING_PAYMENT_CONFLICT"
+MAPPING_PAYMENT_DOUBTFUL = "MAPPING_PAYMENT_DOUBTFUL"
+MAPPING_PAYMENT_ABSENT = "MAPPING_PAYMENT_ABSENT"
 ERROR_CELLS = "ERROR_CELLS"
 HIDDEN_SHEET = "HIDDEN_SHEET"
 HIDDEN_ROWS = "HIDDEN_ROWS"
@@ -105,7 +110,8 @@ BLANK_DATA_ROW = "BLANK_DATA_ROW"
 EXCEL_ERRORS = {"#N/A", "#REF!", "#DIV/0!", "#VALUE!", "#NAME?", "#NULL!", "#NUM!"}
 
 BLOCKING = {NO_HEADER, NO_PERIOD, MISSING_REQUIRED, DUPLICATE_CONCEPT,
-            MAPPING_UNKNOWN_CONCEPT, MAPPING_COLUMN_ABSENT, MULTIPLE_TOTALS_CANDIDATES}
+            MAPPING_UNKNOWN_CONCEPT, MAPPING_COLUMN_ABSENT, MAPPING_PAYMENTS_UNREADABLE,
+            MAPPING_PAYMENT_CONFLICT, MULTIPLE_TOTALS_CANDIDATES}
 
 # --------------------------------------------------------------- column vocabulary
 # concept -> (required, accepted header spellings). The canonical spellings are the ones
@@ -294,6 +300,31 @@ def regime_boundaries(path=STAVKI):
 
 
 # ------------------------------------------------------------------- phase 2: mapping
+# `payments` in a mapping: what only the company can say of БРУТО. The payments in it under no
+# concept of their own, by whether they owe contributions - none, all of them, or the pension
+# ones alone; where чл. 224 pay and the benefits stand, which files count in БРУТО or show
+# beside it; which other benefits it insures, whole or over the tax-free threshold; and what
+# „Основна“ shows.
+WITHOUT, WITH, PENSION_ONLY = "without_contributions", "with_contributions", "pension_only"
+IN_GROSS, BESIDE_GROSS = "in_gross", "beside_gross"
+PAYMENT_LISTS = (WITHOUT, WITH, PENSION_ONLY, IN_GROSS, BESIDE_GROSS)
+INSURED_WHOLE, INSURED_OVER = "insured_whole", "insured_over_threshold"
+INSURED_LISTS = (INSURED_WHOLE, INSURED_OVER)
+BASE_SALARY, CONTRACT, ACCRUED = "base_salary", "contract", "accrued"
+PAYMENT_KEYS = (BASE_SALARY,) + PAYMENT_LISTS + INSURED_LISTS
+# Insurable under every reading: pay for work and paid leave (чл. 1, ал. 1 НЕВДПОВ) and the
+# employer's sick pay (чл. 3, ал. 1). A list that says otherwise of one of them by its exact
+# name stops the file; of a column that only resembles one, it is asked about.
+ALWAYS_INSURABLE = ("основна", "клас", "бонус", "платен отпуск", "болнични")
+COMPENSATION_224 = "обезщетение чл. 224"
+BENEFITS = ("карта работодател", "доброволно здравно осиг. премия")
+PLACED = (COMPENSATION_224,) + BENEFITS
+
+
+class MappingError(ValueError):
+    """A mapping no figure may be worked out from."""
+
+
 class Mapping:
     """A company's declared layout, so month two does not re-guess month one.
 
@@ -318,6 +349,76 @@ class Mapping:
         self.unknown_concepts = sorted(k for k in self.columns if k not in CONCEPTS)
         self._by_header = {norm(v): k for k, v in self.columns.items()
                            if k in CONCEPTS}
+        self._read_payments(raw.get("payments"))
+
+    def _read_payments(self, raw):
+        """`payments`, whole or not at all. Half an answer is the dangerous one: without what
+        „Основна“ shows, without the payments that owe nothing or the benefits that are insured,
+        a row has two incomes, and whichever of them the file declares looks right.
+
+        A key left empty after its colon is not answered; „[]“ says that there are none.
+        """
+        self.payments, self.insured, self.base_salary = {}, {}, None
+        self.payment_errors, self.payment_conflicts = [], []
+        if raw is None:
+            return
+        if not isinstance(raw, dict):
+            self.payment_errors.append("под `payments` се очакват ключове, а не стойност")
+            return
+        self.payment_errors += [f"непознат ключ `{k}`" for k in raw if k not in PAYMENT_KEYS]
+        answers = {k: v for k, v in raw.items() if k in PAYMENT_KEYS and v is not None}
+        if not answers and not self.payment_errors:
+            return
+        for k in PAYMENT_LISTS + INSURED_LISTS:
+            if k not in answers:
+                continue
+            items = [answers[k]] if isinstance(answers[k], str) else answers[k]
+            if not isinstance(items, list) or any(
+                    isinstance(x, bool) or not isinstance(x, (str, int)) or not str(x).strip()
+                    for x in items):
+                self.payment_errors.append(
+                    f"`{k}` не е списък от имена на колони (ако няма такива, напиши [])")
+                continue
+            (self.insured if k in INSURED_LISTS else self.payments)[k] = {
+                norm(x): str(x).strip() for x in items}
+        if answers.get(BASE_SALARY) in (CONTRACT, ACCRUED):
+            self.base_salary = answers[BASE_SALARY]
+        else:
+            self.payment_errors.append(
+                f"`{BASE_SALARY}` трябва да е {CONTRACT} („Основна“ е договорената заплата за "
+                f"целия месец) или {ACCRUED} („Основна“ е начисленото за отработеното)")
+        if WITHOUT not in answers:
+            self.payment_errors.append(
+                f"липсва `{WITHOUT}` — плащанията в БРУТО, върху които не се дължат вноски "
+                f"([], ако няма)")
+        self.payment_errors += [
+            f"липсва `{k}` — придобивките, които дружеството осигурява {what} ([], ако няма)"
+            for k, what in ((INSURED_WHOLE, "с цялата сума"),
+                            (INSURED_OVER, "само над необлагаемия праг")) if k not in answers]
+        places = {}
+        for k, listed in [*self.payments.items(), *self.insured.items()]:
+            for n, h in listed.items():
+                places.setdefault(n, (h, []))[1].append(k)
+        for n, (h, lists) in places.items():
+            lists += ["ignore"] * (n in self.ignore)
+            # Of an insured benefit two things are said: that it is, and where it stands.
+            placed = len({IN_GROSS, BESIDE_GROSS} & set(lists)) == 1
+            if len(lists) > 1 + (placed and not set(INSURED_LISTS).isdisjoint(lists)):
+                self.payment_conflicts.append(
+                    f"„{h}“ е и в " + " и в ".join(f"`{k}`" for k in lists))
+
+    def payment(self, header):
+        """The list of `payments` that names this header, else None."""
+        return next((k for k, listed in self.payments.items() if norm(header) in listed), None)
+
+    def insures(self, header):
+        """How the company says that it insures this benefit: one of INSURED_LISTS, else None."""
+        return next((k for k, listed in self.insured.items() if norm(header) in listed), None)
+
+    def places_answered(self):
+        """Whether the company has said of both places what stands there, „[]“ for nothing. A
+        file with no card column has no cards then, and is not one that fails to show them."""
+        return bool(self.base_salary) and {IN_GROSS, BESIDE_GROSS} <= set(self.payments)
 
     @classmethod
     def load(cls, path):
@@ -631,6 +732,62 @@ def classify(header, mapping=None):
     return None
 
 
+def _named_exactly(header, mapping):
+    """The concept a header is by the mapping's word or by a spelling of its own, else None."""
+    h = norm(header)
+    return mapping.concept_for(header) or next(
+        (c for c, (_, spellings) in CONCEPTS.items() if h in spellings), None)
+
+
+def _may_be_listed(concept, kind):
+    """Whether a column of this concept may stand in that list of `payments`. Pay for work owes
+    contributions and чл. 224 pay does not, so there the list says it twice; `in_gross` and
+    `beside_gross` are for the three that files place differently, and `pension_only` for a
+    payment that no concept is."""
+    return (concept in PLACED if kind in (IN_GROSS, BESIDE_GROSS) else
+            concept == COMPENSATION_224 if kind == WITHOUT else
+            concept in ALWAYS_INSURABLE and kind == WITH)
+
+
+# чл. 1, ал. 8, т. 7 НЕВДПОВ takes both out of the insurable income, and чл. 222, ал. 1, which it
+# does not name, owes the pension contributions alone (stavki/bolnichni.md).
+_NEVER_INSURED = re.compile(r"\bчл\W*22[02]\b")
+_PENSION_PAY = re.compile(r"\bчл\W*222\W+ал\W*1\b")
+# Pay for work and sick pay under a name that no concept has: they owe contributions whatever a
+# list says. Not a list to be completed - what it misses is the company's word, and is printed.
+# Food for the night shift and aid for a treatment are neither.
+_ALWAYS_INSURED = re.compile(
+    r"^(?!.*\b(?:храна|помощ|лечени)).*(?:\bболничн|\b(?:нощен|извънреден) труд\b)")
+_WHICH_PARAGRAPH = re.compile(r"\bчл\W*222\b(?!\W+ал)")
+
+
+def _doubt(header, concept, kind):
+    """What the name of a listed column says against the list it stands in, else None."""
+    h = norm(header)
+    if _PENSION_PAY.search(h) and kind != PENSION_ONLY:
+        return ("върху обезщетението по чл. 222, ал. 1 КТ се дължат само вноските за „Пенсии“ и "
+                f"ДЗПО — мястото му е в `{PENSION_ONLY}`")
+    if kind in (WITH,) + INSURED_LISTS and _NEVER_INSURED.search(h):
+        return ("върху обезщетенията по чл. 220 и чл. 222, ал. 2–4 КТ не се дължат вноски (чл. 1, "
+                "ал. 8, т. 7 НЕВДПОВ)")
+    if kind == WITHOUT and concept is None and _ALWAYS_INSURED.search(h):
+        return ("върху възнаграждението за труд и болничните от работодателя вноски се дължат "
+                "винаги (чл. 1, ал. 1 и чл. 3, ал. 1 НЕВДПОВ)")
+    if concept in ALWAYS_INSURABLE + PLACED and not _may_be_listed(concept, kind):
+        return (f"прилича на „{concept}“ — {_belongs(concept)}; ако е такава, кажи го под "
+                f"`columns`")
+    return None
+
+
+def _belongs(concept):
+    """Where a column that is in the wrong list should be."""
+    if concept in PLACED:
+        return f"мястото му е в `{IN_GROSS}` или `{BESIDE_GROSS}`"
+    if concept in ALWAYS_INSURABLE:
+        return "върху него вноски се дължат винаги"
+    return "не е плащане"
+
+
 def sheet_period(sheet_name, ws):
     """(year, month) for a sheet, from its name or the first few cells, else None.
 
@@ -730,7 +887,8 @@ def analyse(path, mapping=None, kid=None, group=None, tzpb=None):
     values = openpyxl.load_workbook(path, data_only=True)
     out = {"file": os.path.basename(path), "sheets": [],
            "boundaries": regime_boundaries(), "kid": kid, "group": group,
-           "tzpb": tzpb, "signals": [], "mapping": mapping.path}
+           "tzpb": tzpb, "signals": [], "mapping": mapping.path,
+           "base_salary": mapping.base_salary}
 
     if mapping.unknown_concepts:
         out["signals"].append((MAPPING_UNKNOWN_CONCEPT, mapping.unknown_concepts))
@@ -746,6 +904,7 @@ def analyse(path, mapping=None, kid=None, group=None, tzpb=None):
     if links:
         out["signals"].append((EXTERNAL_LINKS, len(links)))
 
+    conflicts = list(mapping.payment_conflicts)
     declared_headers = {norm(v) for v in mapping.columns.values()}
     seen_headers = set()
 
@@ -760,14 +919,16 @@ def analyse(path, mapping=None, kid=None, group=None, tzpb=None):
                 "period": sheet_period(name, wv), "rows": 0, "totals_row": None,
                 "known": {}, "unknown": [], "formula_cells": 0, "value_cells": 0,
                 "merged": [], "name_col": None, "signals": [], "first_row": None,
-                "uncached_cells": 0, "error_cells": [], "hidden_rows": []}
+                "uncached_cells": 0, "error_cells": [], "hidden_rows": [],
+                "payments": {WITHOUT: [], WITH: [], PENSION_ONLY: []}, "doubtful": [],
+                "insured": {k: [] for k in INSURED_LISTS}, "listed_concepts": []}
         out["sheets"].append(info)
 
         if header_row is None:
             info["signals"].append((NO_HEADER, score))
             continue
 
-        duplicates, unread = {}, []
+        duplicates, unread, listed = {}, [], []
         for c in range(1, (wv.max_column or 1) + 1):
             raw = wv.cell(header_row, c).value
             if raw is None or not str(raw).strip():
@@ -775,6 +936,35 @@ def analyse(path, mapping=None, kid=None, group=None, tzpb=None):
             text = str(raw).strip()
             seen_headers.add(norm(text))
             if mapping.ignored(text):
+                continue
+            kind, exact = mapping.payment(text), _named_exactly(text, mapping)
+            insured = mapping.insures(text)
+            if insured and not exact:
+                concept = classify(text)
+                why = concept not in BENEFITS and _doubt(text, concept, insured)
+                info["insured"][insured].append({"col": c, "header": text, "place": kind})
+                if why:
+                    info["doubtful"].append({"col": c, "header": text, "list": insured,
+                                             "concept": concept, "why": why})
+                continue
+            if insured:
+                conflicts.append(f"„{text}“ е „{exact}“, а стои в `{insured}` — " + (
+                    "дали файлът я осигурява, се вижда от редовете (F10), затова тук не се описва"
+                    if exact in BENEFITS else "там са само другите придобивки"))
+            if kind in (IN_GROSS, BESIDE_GROSS) and not exact:
+                exact = classify(text)
+                if exact not in PLACED:
+                    conflicts.append(
+                        f"„{text}“ стои в `{kind}`, а не е разпозната като обезщетение по чл. "
+                        f"224, карта или премия за сметка на работодателя — ако е, кажи го под "
+                        f"`columns`; друго плащане в БРУТО е за `{WITHOUT}` или `{WITH}`, а "
+                        f"друга колона извън него — за `ignore`. Придобивка, която дружеството "
+                        f"осигурява, е и в `{INSURED_WHOLE}` или `{INSURED_OVER}`")
+            elif kind and exact and not _may_be_listed(exact, kind):
+                conflicts.append(
+                    f"„{text}“ е „{exact}“, а стои в `{kind}` — {_belongs(exact)}")
+            elif kind and not exact:
+                listed.append((c, text, kind))
                 continue
             concept = classify(text, mapping)
             if concept:
@@ -802,6 +992,28 @@ def analyse(path, mapping=None, kid=None, group=None, tzpb=None):
                 (c, text), = columns
                 info["known"][concept] = {"col": c, "header": text}
                 info["unknown"].remove(text)
+
+        # What the mapping lists as a payment is one, whatever its name resembles: „Годишен
+        # бонус“ beside „Бонус“ is a second payment and not the same concept twice. Where no
+        # other column is that concept, and the list agrees with it, it is the concept too. And
+        # where the list contradicts what the name resembles, neither is taken for the truth:
+        # the rows with an amount there are for a person.
+        for c, text, kind in listed:
+            concept = classify(text)
+            if _may_be_listed(concept, kind) and concept not in info["known"]:
+                info["known"][concept] = {"col": c, "header": text}
+            else:
+                info["payments"][kind].append({"col": c, "header": text})
+                why = _doubt(text, concept, kind)
+                if why:
+                    info["doubtful"].append({"col": c, "header": text, "list": kind,
+                                             "concept": concept, "why": why})
+        if info["doubtful"]:
+            info["signals"].append((MAPPING_PAYMENT_DOUBTFUL, info["doubtful"]))
+
+        info["listed_concepts"] = [
+            (meta, mapping.payment(meta["header"])) for meta in info["known"].values()
+            if mapping.payment(meta["header"])]
 
         if duplicates:
             info["signals"].append(
@@ -921,6 +1133,17 @@ def analyse(path, mapping=None, kid=None, group=None, tzpb=None):
     stale = sorted(declared_headers - seen_headers)
     if stale:
         out["signals"].append((MAPPING_COLUMN_ABSENT, stale))
+    if mapping.payment_errors:
+        out["signals"].append((MAPPING_PAYMENTS_UNREADABLE, mapping.payment_errors))
+    if conflicts:
+        out["signals"].append((MAPPING_PAYMENT_CONFLICT, list(dict.fromkeys(conflicts))))
+    # Not blocking: a month may have no such payment. A column that only changed its name is
+    # an unrecognised one now, and no income is worked out over it.
+    absent = sorted({h for lists in (mapping.payments, mapping.insured)
+                     for names in lists.values() for n, h in names.items()
+                     if n not in seen_headers})
+    if absent:
+        out["signals"].append((MAPPING_PAYMENT_ABSENT, absent))
     return out
 
 
@@ -930,6 +1153,12 @@ def all_signals(data):
     for s in data["sheets"]:
         ids |= {sig for sig, _ in s["signals"]}
     return ids
+
+
+def payment_problems(data):
+    """What in `payments` stops the file: audit.py works out no figure over it either."""
+    return [said for k, v in data["signals"]
+            if k in (MAPPING_PAYMENTS_UNREADABLE, MAPPING_PAYMENT_CONFLICT) for said in v]
 
 
 def blocked(data):
@@ -985,6 +1214,54 @@ def extract(data, path):
     return doc
 
 
+def listed_payments(sheet):
+    """{list: the headers it names on this sheet}, the columns with a concept of their own
+    among them."""
+    out = {k: [m["header"] for m in sheet["payments"].get(k, ())] for k in PAYMENT_LISTS}
+    for k, columns in sheet["insured"].items():
+        out[k] = [m["header"] for m in columns]
+        for m in columns:
+            if m["place"]:
+                out[m["place"]].append(m["header"])
+    for meta, kind in sheet["listed_concepts"]:
+        out[kind].append(meta["header"])
+    return out
+
+
+def payments_said(base_salary, listed):
+    """The report lines for what the company claims, so that somebody checks the claims."""
+    said = {k: ", ".join(f"„{h}“" for h in names) for k, names in listed.items()}
+    L = []
+    if base_salary:
+        L.append("- „Основна“ според описа е " + (
+            "договорената заплата за целия месец" if base_salary == CONTRACT else
+            "начисленото за отработеното") + " — твърди го дружеството")
+    if said[WITHOUT]:
+        L.append(f"- без осигурителни вноски според описа: {said[WITHOUT]}. Твърди го "
+                 f"дружеството — свери всяко с чл. 1, ал. 8 НЕВДПОВ (stavki/bolnichni.md)")
+    which = [h for h in listed[WITHOUT] if _WHICH_PARAGRAPH.search(norm(h))]
+    if which:
+        L.append(f"- „{which[0]}“: по коя алинея е? Без вноски са само ал. 2, 3 и 4; по ал. 1 се "
+                 f"дължат вноските за „Пенсии“ и ДЗПО")
+    if said[WITH]:
+        L.append(f"- с осигурителни вноски според описа: {said[WITH]}")
+    if said[PENSION_ONLY]:
+        L.append(f"- само с вноски за „Пенсии“ и ДЗПО според описа: {said[PENSION_ONLY]}. Така е "
+                 f"за обезщетението по чл. 222, ал. 1 КТ (stavki/vnoski.md) — редовете със сума "
+                 f"там остават за ръчна проверка")
+    if said[IN_GROSS]:
+        L.append(f"- в БРУТО според описа: {said[IN_GROSS]}")
+    if said[BESIDE_GROSS]:
+        L.append(f"- извън БРУТО според описа: {said[BESIDE_GROSS]}")
+    if base_salary:
+        L.append("- придобивки извън картата и премията, които дружеството осигурява според "
+                 "описа: " + ("; ".join(f"{what} {said[k]}" for k, what in (
+                     (INSURED_WHOLE, "с цялата сума"),
+                     (INSURED_OVER, "само над необлагаемия праг")) if said[k]) or "няма")
+                 + ". Твърди го дружеството — виж stavki/socialni-razhodi.md")
+    return L
+
+
 # ------------------------------------------------------------------------- rendering
 def report(data):
     """The pre-flight report, in Bulgarian, rendered from the signals."""
@@ -1008,6 +1285,20 @@ def report(data):
         L.append(f"\n> **Описът сочи колони, които ги няма във файла**: "
                  f"{', '.join(sig[MAPPING_COLUMN_ABSENT])}. Или ведомостта е сменила "
                  f"формата си, или описът е остарял — и двете се оправят веднъж.\n")
+    if MAPPING_PAYMENTS_UNREADABLE in sig:
+        L.append(f"\n> **Разделът `payments` в описа не е попълнен докрай или не се чете**: "
+                 f"{'; '.join(sig[MAPPING_PAYMENTS_UNREADABLE])}. Ключовете са "
+                 f"{', '.join(f'`{k}`' for k in PAYMENT_KEYS)}. Половин "
+                 f"отговор оставя на един ред два дохода — попълни раздела или го махни.\n")
+    if MAPPING_PAYMENT_CONFLICT in sig:
+        L.append(f"\n> **Описът си противоречи за плащанията**: "
+                 f"{'; '.join(sig[MAPPING_PAYMENT_CONFLICT])}. От тези списъци зависи върху "
+                 f"какво се дължат вноски — поправи ги, преди да тръгне одитът.\n")
+    if MAPPING_PAYMENT_ABSENT in sig:
+        L.append(f"\n> **Плащания от описа, които ги няма във файла**: "
+                 f"{', '.join('„' + h + '“' for h in sig[MAPPING_PAYMENT_ABSENT])}. Ако този "
+                 f"месец няма такова плащане, няма какво да се прави; ако колоната е сменила "
+                 f"името си, поправи го в описа.\n")
     hidden = [v for k, v in data["signals"] if k == HIDDEN_SHEET]
     if hidden:
         L.append(f"\n> **Скрити листове**: {', '.join('„' + h + '“' for h in hidden)}. "
@@ -1088,9 +1379,13 @@ def report(data):
         if UNKNOWN_COLUMNS in ssig:
             u = ssig[UNKNOWN_COLUMNS]
             L.append(f"- неразпознати колони ({len(u)}) — опиши ги в описа на колоните "
-                     f"или ги назови при подаването: "
+                     f"(плащане в БРУТО — под `payments`) или ги назови при подаването: "
                      + ", ".join(f"„{x}“" for x in u[:12])
                      + (" …" if len(u) > 12 else ""))
+        L += payments_said(data["base_salary"], listed_payments(s))
+        for m in s["doubtful"]:
+            L.append(f"- „{m['header']}“ е в `{m['list']}`, а {m['why']}. Редовете със сума в "
+                     f"нея остават за ръчна проверка")
         if ERROR_CELLS in ssig:
             e = ssig[ERROR_CELLS]
             L.append(f"- клетки с грешка ({len(e)}) — формула, която не се е получила; "
