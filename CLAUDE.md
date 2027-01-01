@@ -451,10 +451,20 @@ A false positive fails exactly like a miss.
   finding does say is which other answer the declared figure fits (`fits_if()`), over the
   threshold, at the cap and beside a card too.
   A wrong answer is as likely as a wrong row, and `question_answers()` is the one place for it:
-  where three rows, and two thirds of those that tell the answers apart, fit another answer to the
-  cent, every row on which it matters is a person's, those that agree with the mapping included.
-  It never makes a row right, and it must not: that would be the guess again. The price is that a
-  file which leaves an insured benefit out of three rows or more is asked about and not accused.
+  where three rows fit another answer to the cent, and at most half as many fit the mapping alone,
+  every row that may be right by one of the two is a person's, those that agree with the mapping
+  included. It never makes a row right, and it must not: that would be the guess again. The price
+  is that a file which leaves an insured benefit out of three rows or more is asked about and not
+  accused.
+  Three limits on it, each from a round that did without. **A row votes only where its own due
+  figure, after the cap, depends on the answer**, and every voter leaves the count: rows declared
+  over the cap by pay once voted, stayed, and the loop never ended. **A row that is wrong by both
+  keeps its finding** (`asked`), with what its income is by the other and no due figure: three
+  rows once took the findings of 27 others away. `fits_either()` decides it, and asks for the
+  other answer all that `doubt()` would: a row that is a person's under the right mapping was
+  accused under a wrong one. **A row with a reason of its own does not vote** (`has_reason()`).
+  And no column is named where the declared income is less by what is left of the threshold
+  (`by_threshold()`): any amount that is large enough fits, so the question is about БРУТО.
   The threshold is one for the person (`stavki/socialni-razhodi.md`), the health premium included.
   A row that is right only with a threshold for each benefit is a person's (`OWN_THRESHOLD`), and
   so is one insured on a benefit without a day worked (`BENEFIT_ALONE`).
@@ -484,9 +494,11 @@ A false positive fails exactly like a miss.
   figures declared at a cap and just under it, text and blank cells, an empty subtotal, up to
   three benefits under several names and in several places beside a health premium, columns in
   `ignore` that are no benefit, чл. 222, ал. 1 pay, чл. 224 pay that nobody has placed, a wrong
-  БРУТО at the cap, columns that the file does not have. Each review so far found its holes in
-  what this did not draw: one benefit, of 60.00, under one name. Run it with 3000 `cases` after a
-  change here.
+  БРУТО at the cap, columns that the file does not have, one mistake made with several people,
+  software that applies no cap. Each review so far found its holes in what this did not draw: one
+  benefit, of 60.00, under one name; one wrong row per file, which is no vote. A card or a premium
+  treated in one way on three rows is what the file does, so such a mistake is never repeated in
+  it. Run it with 3000 `cases` after a change here.
 - **Hooks are opt-in:** `git config core.hooksPath .githooks` once.
 - **A fourth channel with no manifest.** `.agents/skills/trz-expert/SKILL.md` is what
   Codex CLI's repository-skill discovery finds — no plugin, no marketplace, just that
